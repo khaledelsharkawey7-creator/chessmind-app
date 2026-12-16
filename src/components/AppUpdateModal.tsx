@@ -1,16 +1,20 @@
 import React, { useState } from 'react';
 import { Download, RefreshCw, X } from 'lucide-react';
 import { AvailableAppUpdate, downloadAndInstallUpdate } from '../services/appUpdater';
+import { AppLanguage } from '../types/chess';
 
 interface AppUpdateModalProps {
   update: AvailableAppUpdate | null;
   onDismiss: () => void;
+  language?: AppLanguage;
 }
 
 export const AppUpdateModal: React.FC<AppUpdateModalProps> = ({
   update,
   onDismiss,
+  language = 'ar',
 }) => {
+  const isAr = language === 'ar';
   const [downloading, setDownloading] = useState(false);
   const [progress, setProgress] = useState(0);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
@@ -35,11 +39,17 @@ export const AppUpdateModal: React.FC<AppUpdateModalProps> = ({
       });
       if (result.permissionRequired) {
         setStatusMessage(
-          'يرجى تفعيل خيار "السماح من هذا المصدر" في الإعدادات ثم الضغط على "تحديث الآن" مرة أخرى.'
+          isAr
+            ? 'يرجى تفعيل خيار "السماح من هذا المصدر" في الإعدادات ثم الضغط على "تحديث الآن" مرة أخرى.'
+            : 'Please enable "Allow from this source" in Settings, then tap "Update Now" again.'
         );
       }
     } catch {
-      setErrorMessage('تعذّر تحميل التحديث حالياً. تأكد من اتصالك بالإنترنت وحاول مجدداً.');
+      setErrorMessage(
+        isAr
+          ? 'تعذّر تحميل التحديث حالياً. تأكد من اتصالك بالإنترنت وحاول مجدداً.'
+          : 'Unable to download the update right now. Check your internet connection and try again.'
+      );
     } finally {
       setDownloading(false);
     }
@@ -47,7 +57,7 @@ export const AppUpdateModal: React.FC<AppUpdateModalProps> = ({
 
   return (
     <div
-      dir="rtl"
+      dir={isAr ? 'rtl' : 'ltr'}
       className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4"
       role="dialog"
       aria-modal="true"
@@ -64,10 +74,10 @@ export const AppUpdateModal: React.FC<AppUpdateModalProps> = ({
                 id="app-update-modal-title"
                 className="font-bold text-sm text-[var(--cm-text)]"
               >
-                يوجد تحديث جديد لـ ChessMind
+                {isAr ? 'يوجد تحديث جديد لـ ChessMind' : 'New ChessMind Update Available'}
               </h3>
               <p className="text-xs text-[var(--cm-text-muted)] font-mono">
-                الإصدار الجديد: v{update.versionName}
+                {isAr ? `الإصدار الجديد: v${update.versionName}` : `New version: v${update.versionName}`}
               </p>
             </div>
           </div>
@@ -76,7 +86,7 @@ export const AppUpdateModal: React.FC<AppUpdateModalProps> = ({
             <button
               type="button"
               onClick={onDismiss}
-              aria-label="إغلاق نافذة التحديث"
+              aria-label={isAr ? 'إغلاق نافذة التحديث' : 'Close update dialog'}
               className="p-1.5 rounded-lg hover:bg-[var(--cm-surface-hover)] text-[var(--cm-text-muted)] cm-press"
             >
               <X className="w-4 h-4" />
@@ -86,7 +96,9 @@ export const AppUpdateModal: React.FC<AppUpdateModalProps> = ({
 
         <div className="p-4 space-y-4">
           <p className="text-xs text-[var(--cm-text-muted)] leading-relaxed">
-            يتوفر إصدار أحدث من التطبيق يتضمن تحسينات في الأداء والاستقرار. سيتم تثبيت التحديث مباشرة دون حذف مبارياتك المحفوظة.
+            {isAr
+              ? 'يتوفر إصدار أحدث من التطبيق يتضمن تحسينات في الأداء والاستقرار. سيتم تثبيت التحديث مباشرة دون حذف مبارياتك المحفوظة.'
+              : 'A newer version of the app is available with performance and stability improvements. The update installs directly without deleting your saved games.'}
           </p>
 
           {downloading && (
@@ -94,7 +106,7 @@ export const AppUpdateModal: React.FC<AppUpdateModalProps> = ({
               <div className="flex items-center justify-between text-xs">
                 <span className="text-[var(--cm-text-muted)] flex items-center gap-1.5">
                   <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                  جاري تحميل التحديث...
+                  {isAr ? 'جاري تحميل التحديث...' : 'Downloading update...'}
                 </span>
                 <span className="font-mono font-bold text-[var(--cm-accent)]">
                   {progress}%
@@ -129,7 +141,13 @@ export const AppUpdateModal: React.FC<AppUpdateModalProps> = ({
               className="flex-1 py-2.5 px-4 rounded-xl bg-[var(--cm-accent)] text-[var(--cm-accent-fg)] hover:bg-[var(--cm-accent-hover)] disabled:opacity-60 font-bold text-xs flex items-center justify-center gap-2 cm-press"
             >
               <Download className="w-4 h-4" />
-              {downloading ? `جاري التحميل (${progress}%)` : 'تحديث الآن'}
+              {downloading
+                ? isAr
+                  ? `جاري التحميل (${progress}%)`
+                  : `Downloading (${progress}%)`
+                : isAr
+                ? 'تحديث الآن'
+                : 'Update Now'}
             </button>
 
             <button
@@ -138,7 +156,7 @@ export const AppUpdateModal: React.FC<AppUpdateModalProps> = ({
               onClick={onDismiss}
               className="py-2.5 px-4 rounded-xl border border-[var(--cm-border)] hover:bg-[var(--cm-surface-hover)] disabled:opacity-50 font-semibold text-xs text-[var(--cm-text-muted)] cm-press"
             >
-              لاحقاً
+              {isAr ? 'لاحقاً' : 'Later'}
             </button>
           </div>
         </div>

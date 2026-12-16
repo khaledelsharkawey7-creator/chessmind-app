@@ -10,6 +10,8 @@ import {
   TrainingRecommendation,
 } from '../types/chess';
 import { OpeningFamilyRow } from './analyticsEngine';
+import { formatTimeClassLabel } from './i18nHelpers';
+import { CATEGORY_ENGLISH, SUBTHEME_ENGLISH, resolveMistakeExplanation } from './mistakeClassifier';
 
 const ALL_TIME_CLASSES_COUNT = 4;
 
@@ -44,8 +46,8 @@ export function formatScopeFilterSummary(params: {
       ? 'جميع الأوقات'
       : 'All Times'
     : timeClasses
-        .map((tc) => tc.charAt(0).toUpperCase() + tc.slice(1))
-        .join(', ');
+        .map((tc) => formatTimeClassLabel(tc, language))
+        .join(isAr ? '، ' : ', ');
 
   return `${platformLabel} (${filteredCount}) • ${timeLabel}`;
 }
@@ -198,8 +200,15 @@ function synthesizePuzzleFromMove(
     theme,
     themeLabelAr:
       move.mistakeAnnotation?.subThemeLabelAr || SUBTHEME_LABELS_FALLBACK[theme],
+    themeLabelEn:
+      move.mistakeAnnotation?.subThemeLabelEn || SUBTHEME_ENGLISH[theme],
     categoryLabelAr:
       move.mistakeAnnotation?.categoryLabelAr || 'خطأ من مبارياتك',
+    categoryLabelEn:
+      move.mistakeAnnotation?.categoryLabelEn ||
+      (move.mistakeAnnotation?.category
+        ? CATEGORY_ENGLISH[move.mistakeAnnotation.category]
+        : 'Mistake from Your Games'),
     phase: move.phase,
     difficulty,
     eco: game.eco,
@@ -207,6 +216,11 @@ function synthesizePuzzleFromMove(
     explanationAr:
       move.mistakeAnnotation?.explanationAr ||
       `لعبتَ ${move.san} وفقدت ${move.winLoss.toFixed(1)}% من فرص الفوز؛ النقلة الأدق كانت ${bestSan}.`,
+    explanationEn: resolveMistakeExplanation(move.mistakeAnnotation, 'en', {
+      san: move.san,
+      bestSan,
+      winDrop: move.winLoss,
+    }),
     opponentName: game.opponentName,
     gameDate: game.createdAt,
     intervalDays: 0,

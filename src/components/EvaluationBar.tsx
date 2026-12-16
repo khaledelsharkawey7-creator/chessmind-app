@@ -1,5 +1,5 @@
 import React from 'react';
-import { PlayerColor } from '../types/chess';
+import { AppLanguage, PlayerColor } from '../types/chess';
 import { cpToWinPercentage } from '../utils/lilaFormulas';
 
 export interface EvaluationBarProps {
@@ -15,6 +15,8 @@ export interface EvaluationBarProps {
   masked?: boolean;
   /** Shorten bar fill transition to 60ms during continuous Evaluation Graph scrubbing */
   fastTransition?: boolean;
+  /** UI language for accessibility labels & tooltip */
+  language?: AppLanguage;
   /** Optional extra class names */
   className?: string;
 }
@@ -100,13 +102,19 @@ export const EvaluationBar: React.FC<EvaluationBarProps> = ({
   isSearching = false,
   masked = false,
   fastTransition = false,
+  language = 'ar',
   className = '',
 }) => {
+  const isAr = language === 'ar';
   if (masked) {
     return (
       <div
         role="meter"
-        aria-label="التقييم مخفي أثناء وضع تصحيح الأخطاء"
+        aria-label={
+          isAr
+            ? 'التقييم مخفي أثناء وضع تصحيح الأخطاء'
+            : 'Evaluation hidden during Retry Mistakes mode'
+        }
         aria-valuemin={0}
         aria-valuemax={100}
         aria-valuenow={50}
@@ -144,7 +152,7 @@ export const EvaluationBar: React.FC<EvaluationBarProps> = ({
   return (
     <div
       role="meter"
-      aria-label="شريط التقييم"
+      aria-label={isAr ? 'شريط التقييم' : 'Evaluation bar'}
       aria-valuemin={0}
       aria-valuemax={100}
       aria-valuenow={Math.round(whiteWinPct)}
@@ -153,7 +161,11 @@ export const EvaluationBar: React.FC<EvaluationBarProps> = ({
       data-orientation={orientation}
       data-eval-label={label}
       data-white-pct={whiteFillPct.toFixed(1)}
-      title={`تقييم الموقف (الأبيض): ${label} • نسبة فوز الأبيض ${whiteWinPct.toFixed(1)}%`}
+      title={
+        isAr
+          ? `تقييم الموقف (الأبيض): ${label} • نسبة فوز الأبيض ${whiteWinPct.toFixed(1)}%`
+          : `Position eval (White): ${label} • White win chances ${whiteWinPct.toFixed(1)}%`
+      }
       className={`cm-board-isolated relative w-7 sm:w-8 self-stretch rounded-md overflow-hidden border border-[#C8C4B8] dark:border-[#3A3A36] bg-[#181817] select-none shrink-0 shadow-xs ${className}`}
     >
       {/* White Advantage Fill anchored to White's side of the board */}

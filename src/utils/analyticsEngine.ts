@@ -1,5 +1,6 @@
 import {
   AnalyzedGame,
+  AppLanguage,
   GamePhase,
   GameSpeed,
   MistakeCategory,
@@ -8,10 +9,16 @@ import {
 } from '../types/chess';
 import {
   CATEGORY_ARABIC,
+  CATEGORY_ENGLISH,
   MOVE_KIND_ARABIC,
+  MOVE_KIND_ENGLISH,
   PHASE_ARABIC,
+  PHASE_ENGLISH,
   PIECE_ARABIC_NAMES,
+  PIECE_ENGLISH_NAMES,
   SUBTHEME_ARABIC,
+  SUBTHEME_ENGLISH,
+  resolveMistakeExplanation,
 } from './mistakeClassifier';
 
 export interface OpeningStatRow {
@@ -64,11 +71,13 @@ export interface MistakeExampleRef {
   opponentName: string;
   winLoss: number;
   explanationAr: string;
+  explanationEn: string;
 }
 
 export interface RecurringMistakePattern {
   id: string;
   titleAr: string;
+  titleEn: string;
   category: MistakeCategory;
   subTheme: TacticalSubTheme;
   phase: GamePhase;
@@ -80,6 +89,7 @@ export interface RecurringMistakePattern {
 export interface DistributionBucket {
   key: string;
   labelAr: string;
+  labelEn: string;
   count: number;
   percentage: number;
   gameIds: string[];
@@ -88,6 +98,7 @@ export interface DistributionBucket {
 export interface TimeOfDayStat {
   periodKey: 'morning' | 'afternoon' | 'evening' | 'night';
   labelAr: string;
+  labelEn: string;
   hoursLabel: string;
   gamesCount: number;
   winPct: number;
@@ -121,6 +132,7 @@ export interface ComprehensiveAnalytics {
   avgAccuracy: number;
   avgAcpl: number;
   estimatedLevelLabelAr: string;
+  estimatedLevelLabelEn: string;
   estimatedEloRange: string;
   lichessGamesCount: number;
   chessComGamesCount: number;
@@ -179,6 +191,7 @@ export interface ComprehensiveAnalytics {
   bySpeed: Array<{
     speed: GameSpeed;
     labelAr: string;
+    labelEn: string;
     gamesCount: number;
     winPct: number;
     avgAccuracy: number;
@@ -217,11 +230,24 @@ export interface ComprehensiveAnalytics {
   };
 }
 
-const SPEED_LABELS: Record<GameSpeed, string> = {
-  bullet: 'Bullet (طلقة)',
-  blitz: 'Blitz (خاطف)',
-  rapid: 'Rapid (سريع)',
-  classical: 'Classical (كلاسيكي)',
+const SPEED_LABELS_AR: Record<GameSpeed, string> = {
+  bullet: 'طلقة',
+  blitz: 'خاطف',
+  rapid: 'سريع',
+  classical: 'كلاسيكي',
+};
+
+const SPEED_LABELS_EN: Record<GameSpeed, string> = {
+  bullet: 'Bullet',
+  blitz: 'Blitz',
+  rapid: 'Rapid',
+  classical: 'Classical',
+};
+
+const POSITION_STATE_EN: Record<string, string> = {
+  winning: 'Winning Position',
+  losing: 'Losing Position',
+  equal: 'Equal Position',
 };
 
 const CANONICAL_OPENING_FAMILIES: Array<{ pattern: RegExp; family: string }> = [
@@ -304,19 +330,25 @@ function inferFamilyFromEco(eco: string): string | null {
  */
 export function extractOpeningFamily(
   openingName: string,
-  eco: string
+  eco: string,
+  language: AppLanguage = 'ar'
 ): { familyName: string; variationName: string } {
+  const isAr = language === 'ar';
+  const otherLabel = isAr ? 'أخرى' : 'Other';
+  const mainLineLabel = isAr ? 'الخط الرئيسي' : 'Main Line';
+  const unclassifiedLabel = isAr ? 'افتتاحية غير مصنفة' : 'Unclassified Opening';
+
   const cleaned = (openingName || '').trim();
   const isUnknown =
     !cleaned ||
-    /^(unknown|unknown opening|غير معروف|غير محدد|-|\?)$/i.test(cleaned);
+    /^(unknown|unknown opening|unclassified opening|افتتاحية غير مصنفة|غير معروف|غير محدد|-|\?)$/i.test(cleaned);
 
   if (isUnknown) {
     const ecoFamily = inferFamilyFromEco(eco);
     if (ecoFamily) {
-      return { familyName: ecoFamily, variationName: eco || 'Main Line' };
+      return { familyName: ecoFamily, variationName: eco || mainLineLabel };
     }
-    return { familyName: 'أخرى', variationName: cleaned || 'افتتاحية غير مصنفة' };
+    return { familyName: otherLabel, variationName: unclassifiedLabel };
   }
 
   // Normalize canonical families (e.g., Queen's Gambit Declined/Accepted -> Queen's Gambit)
@@ -328,7 +360,7 @@ export function extractOpeningFamily(
         .trim();
       return {
         familyName: rule.family,
-        variationName: remainder || 'Main Line',
+        variationName: remainder || mainLineLabel,
       };
     }
   }
@@ -341,7 +373,7 @@ export function extractOpeningFamily(
     if (fam.length >= 3) {
       return {
         familyName: fam,
-        variationName: variation || 'Main Line',
+        variationName: variation || mainLineLabel,
       };
     }
   }
@@ -354,7 +386,7 @@ export function extractOpeningFamily(
     if (fam.length >= 3) {
       return {
         familyName: fam,
-        variationName: variation || 'Main Line',
+        variationName: variation || mainLineLabel,
       };
     }
   }
@@ -363,7 +395,7 @@ export function extractOpeningFamily(
   if (/[a-zA-Z\u0600-\u06FF]{3,}/.test(cleaned)) {
     return {
       familyName: cleaned,
-      variationName: 'Main Line',
+      variationName: mainLineLabel,
     };
   }
 
@@ -372,11 +404,12 @@ export function extractOpeningFamily(
     return { familyName: ecoFamily, variationName: cleaned };
   }
 
-  return { familyName: 'أخرى', variationName: cleaned };
+  return { familyName: otherLabel, variationName: cleaned };
 }
 
 export function computeComprehensiveAnalytics(
-  gamesInput: AnalyzedGame[]
+  gamesInput: AnalyzedGame[],
+  language: AppLanguage = 'ar'
 ): ComprehensiveAnalytics {
   // Sort chronologically ascending for timeline & tilt calculation
   const games = [...gamesInput].sort((a, b) => a.createdAt - b.createdAt);
@@ -407,19 +440,24 @@ export function computeComprehensiveAnalytics(
       : 0;
 
   let estimatedLevelLabelAr = 'مبتدئ قيد التطور';
+  let estimatedLevelLabelEn = 'Developing Beginner';
   let estimatedEloRange = '1000 – 1250';
   if (totalGames > 0) {
     if (avgAcpl <= 18 || avgAccuracy >= 91) {
       estimatedLevelLabelAr = 'خبير / ماستر تكتيكي';
+      estimatedLevelLabelEn = 'Expert / Tactical Master';
       estimatedEloRange = '2100+';
     } else if (avgAcpl <= 26 || avgAccuracy >= 85) {
-      estimatedLevelLabelAr = 'متقدم تنافسي (Club Advanced)';
+      estimatedLevelLabelAr = 'متقدم تنافسي';
+      estimatedLevelLabelEn = 'Club Advanced';
       estimatedEloRange = '1800 – 2050';
     } else if (avgAcpl <= 36 || avgAccuracy >= 78) {
-      estimatedLevelLabelAr = 'متوسط قوي (Intermediate+)';
+      estimatedLevelLabelAr = 'متوسط قوي';
+      estimatedLevelLabelEn = 'Strong Intermediate';
       estimatedEloRange = '1500 – 1790';
     } else if (avgAcpl <= 48 || avgAccuracy >= 70) {
-      estimatedLevelLabelAr = 'متوسط (Intermediate)';
+      estimatedLevelLabelAr = 'متوسط';
+      estimatedLevelLabelEn = 'Intermediate';
       estimatedEloRange = '1250 – 1490';
     }
   }
@@ -434,13 +472,23 @@ export function computeComprehensiveAnalytics(
   // Distribution maps
   const phaseMap = new Map<GamePhase, { count: number; gameIds: Set<string> }>();
   const categoryMap = new Map<MistakeCategory, { count: number; gameIds: Set<string> }>();
-  const posStateMap = new Map<string, { labelAr: string; count: number; gameIds: Set<string> }>();
-  const pieceMap = new Map<string, { labelAr: string; count: number; gameIds: Set<string> }>();
-  const moveKindMap = new Map<string, { labelAr: string; count: number; gameIds: Set<string> }>();
+  const posStateMap = new Map<
+    string,
+    { labelAr: string; labelEn: string; count: number; gameIds: Set<string> }
+  >();
+  const pieceMap = new Map<
+    string,
+    { labelAr: string; labelEn: string; count: number; gameIds: Set<string> }
+  >();
+  const moveKindMap = new Map<
+    string,
+    { labelAr: string; labelEn: string; count: number; gameIds: Set<string> }
+  >();
   const patternMap = new Map<
     string,
     {
       titleAr: string;
+      titleEn: string;
       category: MistakeCategory;
       subTheme: TacticalSubTheme;
       phase: GamePhase;
@@ -537,6 +585,10 @@ export function computeComprehensiveAnalytics(
         // Position state bucket
         const posEntry = posStateMap.get(ann.positionStateBefore) || {
           labelAr: ann.positionStateLabelAr,
+          labelEn:
+            ann.positionStateLabelEn ||
+            POSITION_STATE_EN[ann.positionStateBefore] ||
+            'Equal Position',
           count: 0,
           gameIds: new Set(),
         };
@@ -547,6 +599,7 @@ export function computeComprehensiveAnalytics(
         // Piece bucket
         const pieceEntry = pieceMap.get(move.pieceInvolved) || {
           labelAr: PIECE_ARABIC_NAMES[move.pieceInvolved] || 'قطعة',
+          labelEn: PIECE_ENGLISH_NAMES[move.pieceInvolved] || 'Piece',
           count: 0,
           gameIds: new Set(),
         };
@@ -557,6 +610,7 @@ export function computeComprehensiveAnalytics(
         // Move kind bucket
         const mkEntry = moveKindMap.get(move.moveKind) || {
           labelAr: MOVE_KIND_ARABIC[move.moveKind],
+          labelEn: MOVE_KIND_ENGLISH[move.moveKind],
           count: 0,
           gameIds: new Set(),
         };
@@ -595,8 +649,10 @@ export function computeComprehensiveAnalytics(
         if (move.classification === 'Mistake' || move.classification === 'Blunder') {
           const patKey = `${ann.category}__${ann.subTheme}__${move.phase}`;
           const titleAr = `${CATEGORY_ARABIC[ann.category]}: ${SUBTHEME_ARABIC[ann.subTheme]} في ${PHASE_ARABIC[move.phase]}`;
+          const titleEn = `${CATEGORY_ENGLISH[ann.category]}: ${SUBTHEME_ENGLISH[ann.subTheme]} in ${PHASE_ENGLISH[move.phase]}`;
           const existingPat = patternMap.get(patKey) || {
             titleAr,
+            titleEn,
             category: ann.category,
             subTheme: ann.subTheme,
             phase: move.phase,
@@ -616,6 +672,11 @@ export function computeComprehensiveAnalytics(
               opponentName: game.opponentName,
               winLoss: move.winLoss,
               explanationAr: ann.explanationAr,
+              explanationEn: resolveMistakeExplanation(ann, 'en', {
+                san: move.san,
+                bestSan: move.bestMoveSan || move.bestMoveUci,
+                winDrop: move.winLoss,
+              }),
             });
           }
           patternMap.set(patKey, existingPat);
@@ -633,6 +694,7 @@ export function computeComprehensiveAnalytics(
       return {
         key: ph,
         labelAr: PHASE_ARABIC[ph],
+        labelEn: PHASE_ENGLISH[ph],
         count,
         percentage: Math.round((count / totalErrors) * 100),
         gameIds: item ? Array.from(item.gameIds) : [],
@@ -654,6 +716,7 @@ export function computeComprehensiveAnalytics(
     return {
       key: cat,
       labelAr: CATEGORY_ARABIC[cat],
+      labelEn: CATEGORY_ENGLISH[cat],
       count,
       percentage: Math.round((count / totalErrors) * 100),
       gameIds: item ? Array.from(item.gameIds) : [],
@@ -664,6 +727,7 @@ export function computeComprehensiveAnalytics(
     ([key, val]) => ({
       key,
       labelAr: val.labelAr,
+      labelEn: val.labelEn,
       count: val.count,
       percentage: Math.round((val.count / totalErrors) * 100),
       gameIds: Array.from(val.gameIds),
@@ -674,6 +738,7 @@ export function computeComprehensiveAnalytics(
     .map(([key, val]) => ({
       key,
       labelAr: val.labelAr,
+      labelEn: val.labelEn,
       count: val.count,
       percentage: Math.round((val.count / totalErrors) * 100),
       gameIds: Array.from(val.gameIds),
@@ -684,6 +749,7 @@ export function computeComprehensiveAnalytics(
     .map(([key, val]) => ({
       key,
       labelAr: val.labelAr,
+      labelEn: val.labelEn,
       count: val.count,
       percentage: Math.round((val.count / totalErrors) * 100),
       gameIds: Array.from(val.gameIds),
@@ -694,6 +760,7 @@ export function computeComprehensiveAnalytics(
     .map(([id, p]) => ({
       id,
       titleAr: p.titleAr,
+      titleEn: p.titleEn,
       category: p.category,
       subTheme: p.subTheme,
       phase: p.phase,
@@ -803,7 +870,8 @@ export function computeComprehensiveAnalytics(
     for (const row of openingsList) {
       const { familyName, variationName } = extractOpeningFamily(
         row.openingName,
-        row.eco
+        row.eco,
+        language
       );
       const entry = familyMap.get(familyName) || {
         familyName,
@@ -893,9 +961,11 @@ export function computeComprehensiveAnalytics(
         };
       })
       .sort((a, b) => {
-        // Keep "أخرى" at the bottom, otherwise sort by gamesCount descending
-        if (a.familyName === 'أخرى' && b.familyName !== 'أخرى') return 1;
-        if (b.familyName === 'أخرى' && a.familyName !== 'أخرى') return -1;
+        // Keep "أخرى" / "Other" at the bottom, otherwise sort by gamesCount descending
+        const aIsOther = a.familyName === 'أخرى' || a.familyName === 'Other';
+        const bIsOther = b.familyName === 'أخرى' || b.familyName === 'Other';
+        if (aIsOther && !bIsOther) return 1;
+        if (bIsOther && !aIsOther) return -1;
         return b.gamesCount - a.gamesCount;
       });
   };
@@ -924,6 +994,7 @@ export function computeComprehensiveAnalytics(
     .map(([th, val]) => ({
       key: th,
       labelAr: SUBTHEME_ARABIC[th],
+      labelEn: SUBTHEME_ENGLISH[th],
       count: val.count,
       percentage: Math.round(
         (val.count / Math.max(1, missedTacticsCount)) * 100
@@ -947,12 +1018,12 @@ export function computeComprehensiveAnalytics(
   // Time of day performance
   const todBuckets: Record<
     'morning' | 'afternoon' | 'evening' | 'night',
-    { labelAr: string; hoursLabel: string; games: AnalyzedGame[] }
+    { labelAr: string; labelEn: string; hoursLabel: string; games: AnalyzedGame[] }
   > = {
-    morning: { labelAr: 'الصباح', hoursLabel: '05:00 – 11:59', games: [] },
-    afternoon: { labelAr: 'الظهيرة والعصر', hoursLabel: '12:00 – 16:59', games: [] },
-    evening: { labelAr: 'المساء', hoursLabel: '17:00 – 21:59', games: [] },
-    night: { labelAr: 'الليل المتأخر', hoursLabel: '22:00 – 04:59', games: [] },
+    morning: { labelAr: 'الصباح', labelEn: 'Morning', hoursLabel: '05:00 – 11:59', games: [] },
+    afternoon: { labelAr: 'الظهيرة والعصر', labelEn: 'Afternoon', hoursLabel: '12:00 – 16:59', games: [] },
+    evening: { labelAr: 'المساء', labelEn: 'Evening', hoursLabel: '17:00 – 21:59', games: [] },
+    night: { labelAr: 'الليل المتأخر', labelEn: 'Late Night', hoursLabel: '22:00 – 04:59', games: [] },
   };
 
   for (const g of games) {
@@ -980,6 +1051,7 @@ export function computeComprehensiveAnalytics(
     return {
       periodKey: k,
       labelAr: b.labelAr,
+      labelEn: b.labelEn,
       hoursLabel: b.hoursLabel,
       gamesCount: cnt,
       winPct: cnt > 0 ? Math.round((wins / cnt) * 100) : 0,
@@ -997,7 +1069,8 @@ export function computeComprehensiveAnalytics(
       const wins = spGames.filter((g) => g.result === 'win').length;
       return {
         speed: sp,
-        labelAr: SPEED_LABELS[sp],
+        labelAr: SPEED_LABELS_AR[sp],
+        labelEn: SPEED_LABELS_EN[sp],
         gamesCount: cnt,
         winPct: cnt > 0 ? Math.round((wins / cnt) * 100) : 0,
         avgAccuracy:
@@ -1107,6 +1180,7 @@ export function computeComprehensiveAnalytics(
     avgAccuracy,
     avgAcpl,
     estimatedLevelLabelAr,
+    estimatedLevelLabelEn,
     estimatedEloRange,
     lichessGamesCount,
     chessComGamesCount,

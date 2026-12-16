@@ -1032,11 +1032,14 @@ export const GameAnalysisView: React.FC<GameAnalysisViewProps> = ({
       ) {
         return;
       }
+      const forwardKey = language === 'ar' ? 'ArrowLeft' : 'ArrowRight';
+      const backKey = language === 'ar' ? 'ArrowRight' : 'ArrowLeft';
+
       if (inlineExplorer.isActive) {
-        if (e.key === 'ArrowLeft') {
+        if (e.key === forwardKey) {
           e.preventDefault();
           inlineExplorer.stepForward();
-        } else if (e.key === 'ArrowRight') {
+        } else if (e.key === backKey) {
           e.preventDefault();
           inlineExplorer.stepBack();
         } else if (e.key === 'Escape') {
@@ -1060,10 +1063,10 @@ export const GameAnalysisView: React.FC<GameAnalysisViewProps> = ({
         return;
       }
 
-      if (e.key === 'ArrowLeft') {
+      if (e.key === forwardKey) {
         e.preventDefault();
         navigateToGamePly((p) => Math.min(game.moves.length, p + 1));
-      } else if (e.key === 'ArrowRight') {
+      } else if (e.key === backKey) {
         e.preventDefault();
         navigateToGamePly((p) => Math.max(0, p - 1));
       } else if (e.key === 'Home') {
@@ -1087,6 +1090,7 @@ export const GameAnalysisView: React.FC<GameAnalysisViewProps> = ({
     previewLine,
     exitPreviewMode,
     navigateToGamePly,
+    language,
   ]);
 
   const gameActiveArrows: BoardArrow[] = useMemo(() => {
@@ -1101,7 +1105,7 @@ export const GameAnalysisView: React.FC<GameAnalysisViewProps> = ({
         from: currentMove.bestMoveUci.slice(0, 2),
         to: currentMove.bestMoveUci.slice(2, 4),
         color: 'black',
-        label: 'أفضل نقلة',
+        label: language === 'ar' ? 'أفضل نقلة' : 'Best move',
       });
     }
     if (
@@ -1112,11 +1116,11 @@ export const GameAnalysisView: React.FC<GameAnalysisViewProps> = ({
         from: currentMove.opponentBestResponseUci.slice(0, 2),
         to: currentMove.opponentBestResponseUci.slice(2, 4),
         color: 'red',
-        label: 'أقوى رد للخصم',
+        label: language === 'ar' ? 'أقوى رد للخصم' : 'Strongest reply',
       });
     }
     return list;
-  }, [currentMove, isMistakeOrBlunder]);
+  }, [currentMove, isMistakeOrBlunder, language]);
 
   // Group moves into pairs
   const movePairs = useMemo(() => {
@@ -1681,6 +1685,7 @@ export const GameAnalysisView: React.FC<GameAnalysisViewProps> = ({
                   isSearching={inlineExplorer.isActive && inlineExplorer.isSearching}
                   masked={isRetryActive && !retryState!.isCompleted}
                   fastTransition={isScrubbingGraph}
+                  language={language}
                 />
               }
             />
@@ -2005,8 +2010,8 @@ export const GameAnalysisView: React.FC<GameAnalysisViewProps> = ({
             </h3>
             <span className="text-[11px] font-medium text-[var(--cm-text-muted)] tabular-nums">
               {language === 'ar'
-                ? `${movePairs.length} نقلة`
-                : `${movePairs.length} moves`}
+                ? `${movePairs.length} ${movePairs.length >= 3 && movePairs.length <= 10 ? 'نقلات' : 'نقلة'}`
+                : `${movePairs.length} ${movePairs.length === 1 ? 'move' : 'moves'}`}
             </span>
           </div>
 

@@ -319,7 +319,7 @@ export const InlineExplorerPanel: React.FC<InlineExplorerPanelProps> = ({
           <div className="flex items-center gap-1 px-2 py-1 rounded-md border border-[var(--cm-border-strong)] bg-[var(--cm-surface-alt)] text-[11px]">
             <Cpu className="w-3 h-3 text-[var(--cm-accent)]" />
             <select
-              aria-label="عمق المستكشف المدمج"
+              aria-label={isAr ? 'عمق المستكشف المدمج' : 'Inline explorer depth'}
               value={controller.depth}
               onChange={(e) => controller.setDepth(Number(e.target.value))}
               className="bg-transparent font-mono font-bold focus:outline-none text-[var(--cm-text)]"
@@ -351,7 +351,7 @@ export const InlineExplorerPanel: React.FC<InlineExplorerPanelProps> = ({
             data-testid="inline-explorer-reset-btn"
             onClick={controller.resetToRoot}
             disabled={controller.stepIndex === 0}
-            aria-label="بداية التفرع"
+            aria-label={isAr ? 'بداية التفرع' : 'Reset variation'}
             className="cm-press p-1.5 rounded-md border border-[var(--cm-border-strong)] bg-[var(--cm-surface-alt)] hover:bg-[var(--cm-surface-hover)] disabled:opacity-40"
           >
             <RotateCcw className="w-3.5 h-3.5" />
@@ -361,7 +361,7 @@ export const InlineExplorerPanel: React.FC<InlineExplorerPanelProps> = ({
             data-testid="inline-explorer-back-btn"
             onClick={controller.stepBack}
             disabled={controller.stepIndex === 0}
-            aria-label="النقلة السابقة في التفرع"
+            aria-label={isAr ? 'النقلة السابقة في التفرع' : 'Previous move in variation'}
             className="cm-press p-1.5 rounded-md border border-[var(--cm-border-strong)] bg-[var(--cm-surface-alt)] hover:bg-[var(--cm-surface-hover)] disabled:opacity-40"
           >
             <ChevronLeft className="w-3.5 h-3.5" />
@@ -377,7 +377,7 @@ export const InlineExplorerPanel: React.FC<InlineExplorerPanelProps> = ({
             data-testid="inline-explorer-forward-btn"
             onClick={controller.stepForward}
             disabled={controller.stepIndex >= controller.steps.length - 1}
-            aria-label="النقلة التالية في التفرع"
+            aria-label={isAr ? 'النقلة التالية في التفرع' : 'Next move in variation'}
             className="cm-press p-1.5 rounded-md border border-[var(--cm-border-strong)] bg-[var(--cm-surface-alt)] hover:bg-[var(--cm-surface-hover)] disabled:opacity-40"
           >
             <ChevronRight className="w-3.5 h-3.5" />
@@ -489,7 +489,7 @@ export const InlineExplorerPanel: React.FC<InlineExplorerPanelProps> = ({
                 </div>
                 <span className="text-[11px] font-bold text-[var(--cm-text)] opacity-80 group-hover:opacity-100 inline-flex items-center gap-1 shrink-0">
                   <Play className="w-3 h-3" />
-                  <span>العبها</span>
+                  <span>{isAr ? 'العبها' : 'Play'}</span>
                 </span>
               </button>
             );

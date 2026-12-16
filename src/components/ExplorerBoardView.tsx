@@ -360,8 +360,8 @@ export const ExplorerBoardView: React.FC<ExplorerBoardViewProps> = ({
               </option>
               {games.map((g) => (
                 <option key={g.gameId} value={g.gameId}>
-                  [{g.platform === 'chess.com' ? 'Chess.com' : 'Lichess'}] vs{' '}
-                  {g.opponentName} ({g.eco})
+                  [{g.platform === 'chess.com' ? 'Chess.com' : 'Lichess'}]{' '}
+                  {isAr ? 'ضد' : 'vs'} {g.opponentName} ({g.eco})
                 </option>
               ))}
             </select>
@@ -371,7 +371,7 @@ export const ExplorerBoardView: React.FC<ExplorerBoardViewProps> = ({
             <Cpu className="w-3.5 h-3.5 text-[var(--cm-accent)]" />
             <span>{isAr ? 'العمق:' : 'Depth:'}</span>
             <select
-              aria-label="Explorer Stockfish Depth"
+              aria-label={isAr ? 'عمق محرك Stockfish في المستكشف' : 'Explorer Stockfish Depth'}
               value={explorerDepth}
               onChange={(e) => setExplorerDepth(Number(e.target.value))}
               className="bg-transparent font-mono font-bold focus:outline-none"
@@ -406,6 +406,7 @@ export const ExplorerBoardView: React.FC<ExplorerBoardViewProps> = ({
               fen={currentFen}
               orientation={orientation}
               interactive={true}
+              language={language}
               onMove={(uci) => executeUciMoveOnBoard(uci, true)}
               lastMoveUci={currentStep.uci}
               arrows={explorerArrows}
@@ -417,6 +418,7 @@ export const ExplorerBoardView: React.FC<ExplorerBoardViewProps> = ({
                   whiteMate={evalWhiteMate}
                   orientation={orientation}
                   isSearching={isSearching}
+                  language={language}
                 />
               }
             />
@@ -693,12 +695,19 @@ export const ExplorerBoardView: React.FC<ExplorerBoardViewProps> = ({
                   : 'Explorer Move History (Click any ply or play a new branch)'}
               </h3>
               <span className="text-[11px] font-mono text-[var(--cm-text-muted)]">
-                {historySteps.length - 1} {isAr ? 'نصف نقلة' : 'plies'}
+                {historySteps.length - 1}{' '}
+                {isAr
+                  ? historySteps.length - 1 >= 3 && historySteps.length - 1 <= 10
+                    ? 'أنصاف نقلات'
+                    : 'نصف نقلة'
+                  : historySteps.length - 1 === 1
+                  ? 'ply'
+                  : 'plies'}
               </span>
             </div>
 
             <div
-              dir="ltr"
+              dir={historySteps.length > 1 ? 'ltr' : isAr ? 'rtl' : 'ltr'}
               className="max-h-[320px] overflow-y-auto p-2 rounded-lg bg-[var(--cm-surface)] border border-[var(--cm-border)] flex flex-wrap gap-1.5"
             >
               {historySteps.slice(1).map((step, idx) => {

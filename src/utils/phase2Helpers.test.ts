@@ -134,7 +134,7 @@ test('formatScopeFilterSummary formats Arabic and English compact scope labels',
       filteredCount: 42,
       language: 'ar',
     }),
-    'Lichess (42) • Rapid'
+    'Lichess (42) • سريع'
   );
 
   assert.equal(

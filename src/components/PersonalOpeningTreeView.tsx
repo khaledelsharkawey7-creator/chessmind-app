@@ -302,8 +302,8 @@ export const PersonalOpeningTreeView: React.FC<PersonalOpeningTreeViewProps> = (
           <GitBranch className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" />
           <span className="font-medium">
             {isAr
-              ? `${treeIndex.totalGames} مباراة · ${treeIndex.totalPositions} موقف مفهرس`
-              : `${treeIndex.totalGames} games · ${treeIndex.totalPositions} indexed positions`}
+              ? `${treeIndex.totalGames} ${treeIndex.totalGames >= 3 && treeIndex.totalGames <= 10 ? 'مباريات' : 'مباراة'} · ${treeIndex.totalPositions} ${treeIndex.totalPositions >= 3 && treeIndex.totalPositions <= 10 ? 'مواقف مفهرسة' : 'موقف مفهرس'}`
+              : `${treeIndex.totalGames} ${treeIndex.totalGames === 1 ? 'game' : 'games'} · ${treeIndex.totalPositions} indexed ${treeIndex.totalPositions === 1 ? 'position' : 'positions'}`}
           </span>
         </div>
       </div>
@@ -506,7 +506,7 @@ export const PersonalOpeningTreeView: React.FC<PersonalOpeningTreeViewProps> = (
         </div>
 
         {/* RIGHT / BOTTOM: Candidate Moves Table & Matching Games Accordion */}
-        <div className="lg:col-span-7 space-y-3.5 min-w-0 min-h-0 lg:h-full lg:overflow-y-auto pr-0.5">
+        <div className="lg:col-span-7 space-y-3.5 min-w-0 min-h-0 lg:h-full lg:overflow-y-auto pe-0.5">
           {/* Candidate Moves Panel */}
           <div className="rounded-xl border border-[var(--cm-border)] bg-[var(--cm-card-elevated)] overflow-hidden">
             {/* Turn Label Header */}
@@ -547,8 +547,8 @@ export const PersonalOpeningTreeView: React.FC<PersonalOpeningTreeViewProps> = (
 
               <span className="text-xs font-medium text-[var(--cm-text-muted)] tabular-nums whitespace-nowrap">
                 {isAr
-                  ? `${positionView.totalGamesAtPosition} مباراة في هذا الموقف`
-                  : `${positionView.totalGamesAtPosition} games in position`}
+                  ? `${positionView.totalGamesAtPosition} ${positionView.totalGamesAtPosition >= 3 && positionView.totalGamesAtPosition <= 10 ? 'مباريات' : 'مباراة'} في هذا الموقف`
+                  : `${positionView.totalGamesAtPosition} ${positionView.totalGamesAtPosition === 1 ? 'game' : 'games'} in position`}
               </span>
             </div>
 
@@ -678,15 +678,15 @@ export const PersonalOpeningTreeView: React.FC<PersonalOpeningTreeViewProps> = (
                   const spotTooltip =
                     move.spotToReviewReason === 'both'
                       ? isAr
-                        ? `نسبة فوز منخفضة (${move.winRate}%) مع ${move.mistakeBlunderCount} أخطاء مؤثرة`
-                        : `Low win rate (${move.winRate}%) with ${move.mistakeBlunderCount} mistakes/blunders`
+                        ? `نسبة فوز منخفضة (${move.winRate}%) مع ${move.mistakeBlunderCount} ${move.mistakeBlunderCount >= 3 && move.mistakeBlunderCount <= 10 ? 'أخطاء مؤثرة' : 'خطأ مؤثر'}`
+                        : `Low win rate (${move.winRate}%) with ${move.mistakeBlunderCount} ${move.mistakeBlunderCount === 1 ? 'mistake/blunder' : 'mistakes/blunders'}`
                       : move.spotToReviewReason === 'frequent_mistakes'
                       ? isAr
                         ? `تكرار أخطاء مؤثرة (${move.mistakeBlunderCount} من ${move.gamesCount})`
                         : `Frequent mistakes/blunders (${move.mistakeBlunderCount}/${move.gamesCount})`
                       : isAr
-                      ? `نتائج منخفضة في هذه النقلة (${move.winRate}% فوز من ${move.gamesCount} مباراة)`
-                      : `Low scoring rate on this move (${move.winRate}% wins in ${move.gamesCount} games)`;
+                      ? `نتائج منخفضة في هذه النقلة (${move.winRate}% فوز من ${move.gamesCount} ${move.gamesCount >= 3 && move.gamesCount <= 10 ? 'مباريات' : 'مباراة'})`
+                      : `Low scoring rate on this move (${move.winRate}% wins in ${move.gamesCount} ${move.gamesCount === 1 ? 'game' : 'games'})`;
 
                   return (
                     <button
@@ -793,8 +793,8 @@ export const PersonalOpeningTreeView: React.FC<PersonalOpeningTreeViewProps> = (
                             title={
                               hasEval
                                 ? isAr
-                                  ? `متوسط تقييم المحرك من ${move.evalSamplesCount} مباراة (منظور الأبيض)`
-                                  : `Average eval from ${move.evalSamplesCount} analyzed games (White perspective)`
+                                  ? `متوسط تقييم المحرك من ${move.evalSamplesCount} ${move.evalSamplesCount >= 3 && move.evalSamplesCount <= 10 ? 'مباريات' : 'مباراة'} (منظور الأبيض)`
+                                  : `Average eval from ${move.evalSamplesCount} analyzed ${move.evalSamplesCount === 1 ? 'game' : 'games'} (White perspective)`
                                 : isAr
                                 ? 'لا يوجد تقييم محرك بعد'
                                 : 'No engine evals yet'
@@ -835,8 +835,8 @@ export const PersonalOpeningTreeView: React.FC<PersonalOpeningTreeViewProps> = (
                 <div className="px-4 py-2 border-t border-[var(--cm-border)] bg-[var(--cm-bg)]/50 flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--cm-text-muted)]">
                   <span>
                     {isAr
-                      ? `تم إخفاء ${positionView.hiddenByFilterCount} نقلات بأقل من ${minGames} مباريات.`
-                      : `${positionView.hiddenByFilterCount} moves with fewer than ${minGames} games hidden.`}
+                      ? `تم إخفاء ${positionView.hiddenByFilterCount} ${positionView.hiddenByFilterCount >= 3 && positionView.hiddenByFilterCount <= 10 ? 'نقلات' : 'نقلة'} بأقل من ${minGames} ${minGames >= 3 && minGames <= 10 ? 'مباريات' : 'مباراة'}.`
+                      : `${positionView.hiddenByFilterCount} ${positionView.hiddenByFilterCount === 1 ? 'move' : 'moves'} with fewer than ${minGames} ${minGames === 1 ? 'game' : 'games'} hidden.`}
                   </span>
                   <button
                     type="button"

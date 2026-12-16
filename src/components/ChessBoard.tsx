@@ -68,13 +68,13 @@ const GREAT_MOVE_SPARKS: ReadonlyArray<{ sx: number; sy: number; delayMs: number
 
 const ARROW_COLOR_META: Record<
   ArrowColor,
-  { hex: string; markerId: string; labelAr: string }
+  { hex: string; markerId: string; labelAr: string; labelEn: string }
 > = {
-  black: { hex: '#141414', markerId: 'url(#arrowhead-black)', labelAr: 'أسود' },
-  red: { hex: '#B91C1C', markerId: 'url(#arrowhead-red)', labelAr: 'أحمر' },
-  blue: { hex: '#2563EB', markerId: 'url(#arrowhead-blue)', labelAr: 'أزرق' },
-  amber: { hex: '#D97706', markerId: 'url(#arrowhead-amber)', labelAr: 'ذهبي' },
-  green: { hex: '#15803D', markerId: 'url(#arrowhead-green)', labelAr: 'أخضر' },
+  black: { hex: '#141414', markerId: 'url(#arrowhead-black)', labelAr: 'أسود', labelEn: 'Black' },
+  red: { hex: '#B91C1C', markerId: 'url(#arrowhead-red)', labelAr: 'أحمر', labelEn: 'Red' },
+  blue: { hex: '#2563EB', markerId: 'url(#arrowhead-blue)', labelAr: 'أزرق', labelEn: 'Blue' },
+  amber: { hex: '#D97706', markerId: 'url(#arrowhead-amber)', labelAr: 'ذهبي', labelEn: 'Amber' },
+  green: { hex: '#15803D', markerId: 'url(#arrowhead-green)', labelAr: 'أخضر', labelEn: 'Green' },
 };
 
 const USER_ARROW_COLOR_ORDER: ArrowColor[] = ['black', 'red', 'blue', 'amber'];
@@ -813,7 +813,7 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
     <div className={`w-full flex flex-col gap-2 ${className}`}>
       {explorerControl && (
         <div
-          dir="rtl"
+          dir={isArBoard ? 'rtl' : 'ltr'}
           data-testid="board-explorer-topbar"
           className="flex items-center justify-between gap-2 px-1"
         >
@@ -831,8 +831,10 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
             <Sparkles className="w-3.5 h-3.5 shrink-0" />
             <span>
               {explorerControl.active
-                ? explorerControl.activeLabel || 'إغلاق وضع المستكشف'
-                : explorerControl.label || 'وضع المستكشف'}
+                ? explorerControl.activeLabel ||
+                  (isArBoard ? 'إغلاق وضع المستكشف' : 'Close Explorer')
+                : explorerControl.label ||
+                  (isArBoard ? 'وضع المستكشف' : 'Explorer Mode')}
             </span>
           </button>
 
@@ -1264,7 +1266,15 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
                         tryExecuteMove(pendingPromotion.from, pendingPromotion.to, p)
                       }
                       className="cm-press w-12 h-12 p-1.5 rounded hover:bg-[var(--cm-surface-alt)]"
-                      aria-label={`Promote to ${p}`}
+                      aria-label={
+                        isArBoard
+                          ? `ترقية إلى ${
+                              p === 'q' ? 'وزير' : p === 'r' ? 'رخ' : p === 'b' ? 'فيل' : 'حصان'
+                            }`
+                          : `Promote to ${
+                              p === 'q' ? 'Queen' : p === 'r' ? 'Rook' : p === 'b' ? 'Bishop' : 'Knight'
+                            }`
+                      }
                     >
                       <ChessPieceSvg piece={code} />
                     </button>
@@ -1288,7 +1298,7 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
       {/* Compact Board Controls: Mobile Virtual Draw Arrows Mode + Quick Sound Mute/Unmute */}
       {(allowUserArrows || interactive) && (
         <div
-          dir="rtl"
+          dir={isArBoard ? 'rtl' : 'ltr'}
           data-testid="user-arrows-toolbar"
           className="flex flex-wrap items-center justify-between gap-1.5 px-0.5 py-1 text-[11px]"
         >
@@ -1326,7 +1336,7 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
                 <div
                   className="flex items-center gap-1"
                   role="group"
-                  aria-label="لون السهم"
+                  aria-label={isArBoard ? 'لون السهم' : 'Arrow color'}
                 >
                   {USER_ARROW_COLOR_ORDER.map((c) => {
                     const meta = ARROW_COLOR_META[c];
@@ -1336,7 +1346,11 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
                         key={c}
                         type="button"
                         data-testid={`arrow-color-${c}`}
-                        aria-label={`لون السهم: ${meta.labelAr}`}
+                        aria-label={
+                          isArBoard
+                            ? `لون السهم: ${meta.labelAr}`
+                            : `Arrow color: ${meta.labelEn}`
+                        }
                         aria-pressed={isSelectedColor}
                         onClick={() => setSelectedArrowColor(c)}
                         className={`cm-press w-5 h-5 rounded-full border-2 ${

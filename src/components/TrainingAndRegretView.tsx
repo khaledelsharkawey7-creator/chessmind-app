@@ -21,6 +21,8 @@ import {
   TrainingRecommendation,
 } from '../types/chess';
 import { buildRecommendationTrainingPuzzles } from '../utils/phase2Helpers';
+import { resolveRegretExplanation } from '../utils/mistakeClassifier';
+import { formatGamesCount } from '../utils/i18nHelpers';
 import { BoardArrow, ChessBoard } from './ChessBoard';
 import { EvaluationBar } from './EvaluationBar';
 import { InlineExplorerPanel, useInlineExplorer } from './InlineExplorerPanel';
@@ -158,7 +160,13 @@ export const TrainingAndRegretView: React.FC<TrainingAndRegretViewProps> = ({
                 <strong className="text-[var(--cm-text)]">
                   {analyticsSummary.totalGames}
                 </strong>{' '}
-                {isAr ? 'مباراة' : 'games'}
+                {isAr
+                  ? analyticsSummary.totalGames >= 3 && analyticsSummary.totalGames <= 10
+                    ? 'مباريات'
+                    : 'مباراة'
+                  : analyticsSummary.totalGames === 1
+                  ? 'game'
+                  : 'games'}
               </span>
               <span aria-hidden="true">•</span>
               <span>
@@ -300,8 +308,8 @@ export const TrainingAndRegretView: React.FC<TrainingAndRegretViewProps> = ({
                         >
                           <span>
                             {isAr
-                              ? `مراجعة ${affectedGames.length} مباراة مرتبطة`
-                              : `Review ${affectedGames.length} affected games`}
+                              ? `مراجعة ${formatGamesCount(affectedGames.length, 'ar')} مرتبطة`
+                              : `Review ${affectedGames.length} affected ${affectedGames.length === 1 ? 'game' : 'games'}`}
                           </span>
                           <ArrowUpRight className="w-3.5 h-3.5" />
                         </button>
@@ -475,6 +483,7 @@ export const TrainingAndRegretView: React.FC<TrainingAndRegretViewProps> = ({
                       }
                       orientation={activeRegret.userColor}
                       interactive={true}
+                      language={language}
                       lastMoveUci={
                         inlineExplorer.isActive
                           ? inlineExplorer.lastMoveUci
@@ -520,6 +529,7 @@ export const TrainingAndRegretView: React.FC<TrainingAndRegretViewProps> = ({
                           isSearching={
                             inlineExplorer.isActive && inlineExplorer.isSearching
                           }
+                          language={language}
                         />
                       }
                       onMove={handleRegretBoardMove}
@@ -548,7 +558,7 @@ export const TrainingAndRegretView: React.FC<TrainingAndRegretViewProps> = ({
                         {isAr ? `النقلة ${activeRegret.moveNumber}` : `Move ${activeRegret.moveNumber}`})
                       </span>
                       <span className="font-mono font-bold text-[var(--cm-danger)]">
-                        -{activeRegret.winDrop}% Win%
+                        {isAr ? `-${activeRegret.winDrop}% نسبة فوز` : `-${activeRegret.winDrop}% Win%`}
                       </span>
                     </div>
 
@@ -589,7 +599,7 @@ export const TrainingAndRegretView: React.FC<TrainingAndRegretViewProps> = ({
                     </div>
 
                     <p className="text-[var(--cm-text-muted)] leading-relaxed">
-                      {activeRegret.explanationAr}
+                      {resolveRegretExplanation(activeRegret, language)}
                     </p>
 
                     {triedBestMoveSuccess && (
@@ -665,7 +675,7 @@ export const TrainingAndRegretView: React.FC<TrainingAndRegretViewProps> = ({
 
                     <div className="text-end font-mono shrink-0">
                       <div className="text-xs font-bold text-[var(--cm-danger)] tabular-nums">
-                        -{rm.winDrop}% Win%
+                        {isAr ? `-${rm.winDrop}% نسبة فوز` : `-${rm.winDrop}% Win%`}
                       </div>
                       <div className="text-[11px] text-[var(--cm-text-muted)] tabular-nums" dir="ltr">
                         {rm.winBefore}% → {rm.winAfter}%

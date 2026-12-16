@@ -1,4 +1,4 @@
-import { AnalyzedGame, TrainingPuzzle } from '../types/chess';
+import { AnalyzedGame, AppLanguage, TrainingPuzzle } from '../types/chess';
 
 const DB_NAME = 'lichess_personal_analyzer_db';
 const DB_VERSION = 2;
@@ -276,20 +276,26 @@ export async function exportDatabaseAsJson(username: string): Promise<string> {
 export function validateAndMergeBackupData(
   jsonText: string,
   existingGames: AnalyzedGame[],
-  existingPuzzles: TrainingPuzzle[]
+  existingPuzzles: TrainingPuzzle[],
+  language: AppLanguage = 'ar'
 ): {
   summary: ImportSummary;
   mergedGames: AnalyzedGame[];
   mergedPuzzles: TrainingPuzzle[];
   restoredUsername?: string;
 } {
+  const isAr = language === 'ar';
   try {
     const parsed = JSON.parse(jsonText);
     if (!parsed || typeof parsed !== 'object') {
-      throw new Error('ملف JSON غير صالح.');
+      throw new Error(isAr ? 'ملف JSON غير صالح.' : 'Invalid JSON file.');
     }
     if (!Array.isArray(parsed.games) || !Array.isArray(parsed.puzzles)) {
-      throw new Error('الملف لا يحتوي على مصفوفات games و puzzles المطلوبة.');
+      throw new Error(
+        isAr
+          ? 'الملف لا يحتوي على مصفوفات games و puzzles المطلوبة.'
+          : 'The file does not contain the required games and puzzles arrays.'
+      );
     }
 
     const gamesMap = new Map<string, AnalyzedGame>();
@@ -372,7 +378,11 @@ export function validateAndMergeBackupData(
     return {
       summary: {
         valid: false,
-        error: err?.message || 'تعذر قراءة ملف النسخة الاحتياطية JSON.',
+        error:
+          err?.message ||
+          (isAr
+            ? 'تعذر قراءة ملف النسخة الاحتياطية JSON.'
+            : 'Unable to read the JSON backup file.'),
         addedGames: 0,
         updatedGames: 0,
         addedPuzzles: 0,

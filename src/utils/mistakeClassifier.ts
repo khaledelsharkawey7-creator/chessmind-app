@@ -1,18 +1,18 @@
 import { Chess, Square } from 'chess.js';
 import {
   AnalyzedGame,
-  AnalyzedMove,
+  AppLanguage,
   GamePhase,
   MistakeAnnotation,
   MistakeCategory,
   MoveKind,
-  PlayerColor,
   PositionContextState,
   RegretMoment,
   TacticalSubTheme,
   TrainingPuzzle,
   TrainingRecommendation,
 } from '../types/chess';
+import { formatGamesCount, pluralEn } from './i18nHelpers';
 
 const PIECE_VALUES: Record<string, number> = {
   p: 1,
@@ -32,6 +32,15 @@ export const PIECE_ARABIC_NAMES: Record<string, string> = {
   k: 'ملك',
 };
 
+export const PIECE_ENGLISH_NAMES: Record<string, string> = {
+  p: 'Pawn',
+  n: 'Knight',
+  b: 'Bishop',
+  r: 'Rook',
+  q: 'Queen',
+  k: 'King',
+};
+
 export const MOVE_KIND_ARABIC: Record<MoveKind, string> = {
   capture: 'أسر قطعة',
   check: 'كش للملك',
@@ -40,12 +49,28 @@ export const MOVE_KIND_ARABIC: Record<MoveKind, string> = {
   quiet: 'نقلة هادئة',
 };
 
+export const MOVE_KIND_ENGLISH: Record<MoveKind, string> = {
+  capture: 'Capture',
+  check: 'Check',
+  promotion: 'Promotion',
+  castling: 'Castling',
+  quiet: 'Quiet Move',
+};
+
 export const CATEGORY_ARABIC: Record<MistakeCategory, string> = {
   missed_tactic: 'تكتيك فائت',
   blundered_tactic: 'تكتيك وقعتُ فيه',
   positional_error: 'خطأ موضعي',
   bad_simplification: 'تبسيط خاطئ',
   wasted_winning_pos: 'تضييع موقف فائز',
+};
+
+export const CATEGORY_ENGLISH: Record<MistakeCategory, string> = {
+  missed_tactic: 'Missed Tactic',
+  blundered_tactic: 'Allowed Tactic',
+  positional_error: 'Positional Error',
+  bad_simplification: 'Bad Simplification',
+  wasted_winning_pos: 'Wasted Winning Position',
 };
 
 export const SUBTHEME_ARABIC: Record<TacticalSubTheme, string> = {
@@ -61,11 +86,134 @@ export const SUBTHEME_ARABIC: Record<TacticalSubTheme, string> = {
   none: 'عام',
 };
 
+export const SUBTHEME_ENGLISH: Record<TacticalSubTheme, string> = {
+  hanging_piece: 'Hanging Piece',
+  fork: 'Tactical Fork',
+  pin_skewer: 'Pin / Skewer',
+  mate_threat: 'Mate Threat',
+  pawn_structure: 'Weakened Pawn Structure',
+  piece_activity: 'Passive Piece Activity',
+  king_safety: 'King Safety Exposed',
+  bad_trade: 'Unfavorable Trade',
+  endgame_technique: 'Endgame Technique',
+  none: 'General',
+};
+
 export const PHASE_ARABIC: Record<GamePhase, string> = {
   opening: 'الافتتاح',
   middlegame: 'وسط اللعب',
   endgame: 'النهاية',
 };
+
+export const PHASE_ENGLISH: Record<GamePhase, string> = {
+  opening: 'Opening',
+  middlegame: 'Middlegame',
+  endgame: 'Endgame',
+};
+
+export function getPieceLabel(piece: string, language: AppLanguage): string {
+  return language === 'ar'
+    ? PIECE_ARABIC_NAMES[piece] || 'قطعة'
+    : PIECE_ENGLISH_NAMES[piece] || 'Piece';
+}
+
+export function getMoveKindLabel(moveKind: MoveKind, language: AppLanguage): string {
+  return language === 'ar' ? MOVE_KIND_ARABIC[moveKind] : MOVE_KIND_ENGLISH[moveKind];
+}
+
+export function getCategoryLabel(category: MistakeCategory, language: AppLanguage): string {
+  return language === 'ar' ? CATEGORY_ARABIC[category] : CATEGORY_ENGLISH[category];
+}
+
+export function getSubThemeLabel(subTheme: TacticalSubTheme, language: AppLanguage): string {
+  return language === 'ar' ? SUBTHEME_ARABIC[subTheme] : SUBTHEME_ENGLISH[subTheme];
+}
+
+export function getPhaseLabel(phase: GamePhase, language: AppLanguage): string {
+  return language === 'ar' ? PHASE_ARABIC[phase] : PHASE_ENGLISH[phase];
+}
+
+/**
+ * Resolves a localized explanation for a MistakeAnnotation, gracefully handling
+ * older cached IndexedDB records that only persisted `explanationAr`.
+ */
+export function resolveMistakeExplanation(
+  annotation: MistakeAnnotation | undefined,
+  language: AppLanguage,
+  fallback?: { san?: string; bestSan?: string; winDrop?: number }
+): string {
+  if (language === 'ar') {
+    if (annotation?.explanationAr) return annotation.explanationAr;
+    const san = fallback?.san || '';
+    const best = fallback?.bestSan || '';
+    if (fallback?.winDrop !== undefined && san && best) {
+      return `خسارة ${fallback.winDrop.toFixed(1)}% من احتمالية الفوز بعد لعب ${san} بدلاً من ${best}.`;
+    }
+    return san ? `خطأ في النقلة ${san}.` : 'خطأ مؤثر في هذا الموقف.';
+  }
+
+  if (annotation?.explanationEn) return annotation.explanationEn;
+
+  const san = fallback?.san;
+  const best = fallback?.bestSan;
+  if (annotation) {
+    const cat = CATEGORY_ENGLISH[annotation.category] || 'Tactical error';
+    const sub = SUBTHEME_ENGLISH[annotation.subTheme] || 'General';
+    if (san && best) {
+      return `${cat} (${sub}): ${san} lost ground; ${best} was stronger.`;
+    }
+    if (san) {
+      return `${cat} (${sub}) on ${san}.`;
+    }
+    return `${cat} — ${sub}.`;
+  }
+
+  if (fallback?.winDrop !== undefined && san && best) {
+    return `Lost ${fallback.winDrop.toFixed(1)}% winning chances by playing ${san} instead of ${best}.`;
+  }
+  return san ? `Inaccurate move ${san}.` : 'Significant mistake in this position.';
+}
+
+export function resolvePuzzleExplanation(
+  puzzle: Pick<
+    TrainingPuzzle,
+    | 'explanationAr'
+    | 'explanationEn'
+    | 'playedMoveSan'
+    | 'bestMoveSan'
+    | 'winBefore'
+    | 'winAfterPlayed'
+    | 'theme'
+  >,
+  language: AppLanguage
+): string {
+  if (language === 'ar') {
+    return (
+      puzzle.explanationAr ||
+      `لعبتَ ${puzzle.playedMoveSan} مما خفض فرصة الفوز من ${puzzle.winBefore.toFixed(0)}% إلى ${puzzle.winAfterPlayed.toFixed(0)}%. النقلة الصحيحة كانت ${puzzle.bestMoveSan}.`
+    );
+  }
+  if (puzzle.explanationEn) return puzzle.explanationEn;
+  const themeEn = SUBTHEME_ENGLISH[puzzle.theme] || 'Tactical motif';
+  return `${themeEn}: You played ${puzzle.playedMoveSan}, dropping winning chances from ${puzzle.winBefore.toFixed(0)}% to ${puzzle.winAfterPlayed.toFixed(0)}%. The best move was ${puzzle.bestMoveSan}.`;
+}
+
+export function resolveRegretExplanation(
+  regret: Pick<
+    RegretMoment,
+    'explanationAr' | 'explanationEn' | 'playedMoveSan' | 'bestMoveSan' | 'winDrop'
+  >,
+  language: AppLanguage
+): string {
+  if (language === 'ar') {
+    return (
+      regret.explanationAr ||
+      `خسارة ${regret.winDrop.toFixed(1)}% من احتمالية الفوز بعد لعب ${regret.playedMoveSan} بدلاً من ${regret.bestMoveSan}.`
+    );
+  }
+  if (regret.explanationEn) return regret.explanationEn;
+  return `Lost ${regret.winDrop.toFixed(1)}% winning chances by playing ${regret.playedMoveSan} instead of ${regret.bestMoveSan}.`;
+}
 
 /**
  * Determines game phase from FEN and ply count.
@@ -121,14 +269,15 @@ export function detectMoveKind(san: string): MoveKind {
 export function classifyPositionContext(cpBefore: number): {
   state: PositionContextState;
   labelAr: string;
+  labelEn: string;
 } {
   if (cpBefore >= 150) {
-    return { state: 'winning', labelAr: 'موقف فائز' };
+    return { state: 'winning', labelAr: 'موقف فائز', labelEn: 'Winning Position' };
   }
   if (cpBefore <= -150) {
-    return { state: 'losing', labelAr: 'موقف خاسر' };
+    return { state: 'losing', labelAr: 'موقف خاسر', labelEn: 'Losing Position' };
   }
-  return { state: 'equal', labelAr: 'موقف متعادل' };
+  return { state: 'equal', labelAr: 'موقف متعادل', labelEn: 'Equal Position' };
 }
 
 /**
@@ -184,6 +333,7 @@ export function classifyMistakeMove(params: {
   let category: MistakeCategory = 'positional_error';
   let subTheme: TacticalSubTheme = 'piece_activity';
   let explanationAr = '';
+  let explanationEn = '';
 
   // 1. Check for mate threats
   if (
@@ -195,10 +345,12 @@ export function classifyMistakeMove(params: {
       category = 'missed_tactic';
       subTheme = 'mate_threat';
       explanationAr = `فوّتَّ سلسلة كش مات مباشرة كانت متاحة في الموقف، ولعبتَ ${san}.`;
+      explanationEn = `You missed a forced checkmate sequence in this position by playing ${san}.`;
     } else {
       category = 'blundered_tactic';
       subTheme = 'mate_threat';
       explanationAr = `النقلة ${san} سمحت للخصم بتهديد كش مات قاتل.`;
+      explanationEn = `Playing ${san} allowed your opponent a decisive checkmate threat.`;
     }
   } else {
     // Analyze board tactically with chess.js
@@ -255,28 +407,34 @@ export function classifyMistakeMove(params: {
       category = 'blundered_tactic';
       subTheme = 'hanging_piece';
       explanationAr = `تركتَ قطعة غير محمية (قطعة معلقة) بعد لعب ${san} مما منح الخصم كسباً مادياً مباشراً.`;
+      explanationEn = `You left an undefended piece hanging after ${san}, giving your opponent direct material gain.`;
     } else if (opponentReplyGivesFork && cpDrop >= 220) {
       category = 'blundered_tactic';
       subTheme = 'fork';
       explanationAr = `وقعتَ في شوكة تكتيكية مزدوجة بعد نقلة ${san}.`;
+      explanationEn = `Playing ${san} walked into a tactical double-attack fork.`;
     } else if (bestMoveWasCaptureOrCheck && cpBefore >= 120 && cpDrop >= 180) {
       category = 'missed_tactic';
       subTheme = cpDrop >= 320 ? 'hanging_piece' : 'pin_skewer';
       explanationAr = `فوّتَّ ضربة تكتيكية مباشرة (أسر أو كش قاسٍ) كانت تمنحك أفضلية حاسمة بدلاً من ${san}.`;
+      explanationEn = `You missed a direct tactical strike (capture or forcing check) that gave a decisive edge instead of ${san}.`;
     } else if (cpBefore >= 200 && cpAfter <= 70) {
       if (moveKind === 'capture') {
         category = 'bad_simplification';
         subTheme = 'bad_trade';
         explanationAr = `تبسيط وتكسير قطع في وقت غير مناسب (${san}) بدّد أفضليتك وأعطى الخصم تعادلاً سهلاً.`;
+        explanationEn = `An ill-timed simplification (${san}) threw away your advantage and let your opponent equalize easily.`;
       } else {
         category = 'wasted_winning_pos';
         subTheme = phase === 'endgame' ? 'endgame_technique' : 'piece_activity';
         explanationAr = `تضييع موقف فائز (+${(cpBefore / 100).toFixed(1)}) بنقلة غير دقيقة (${san}) سمحت للخصم بالعودة في المباراة.`;
+        explanationEn = `Let a winning position (+${(cpBefore / 100).toFixed(1)}) slip with ${san}, allowing your opponent back into the game.`;
       }
     } else if (moveKind === 'capture' && cpDrop >= 150) {
       category = 'bad_simplification';
       subTheme = 'bad_trade';
       explanationAr = `تبادل قطع غير موفّق (${san}) حسّن تمركز قطع الخصم وأضعف موقفك.`;
+      explanationEn = `An unfavorable trade (${san}) improved your opponent's piece placement and weakened your position.`;
     } else if (pieceInvolved === 'k' || (pieceInvolved === 'p' && phase !== 'endgame')) {
       category = 'positional_error';
       subTheme = pieceInvolved === 'k' ? 'king_safety' : 'pawn_structure';
@@ -284,33 +442,45 @@ export function classifyMistakeMove(params: {
         pieceInvolved === 'k'
           ? `نقلة أضعفت أمان الملك (${san}) وفتحت خطوط الهجوم للخصم.`
           : `تقديم بيدق (${san}) خلق نقاط ضعف دائمة في هيكل البيادق.`;
+      explanationEn =
+        pieceInvolved === 'k'
+          ? `This move (${san}) weakened king safety and opened attacking lines for your opponent.`
+          : `Pushing the pawn (${san}) created lasting weaknesses in your pawn structure.`;
     } else if (phase === 'endgame') {
       category = 'positional_error';
       subTheme = 'endgame_technique';
       explanationAr = `خطأ في تقنية النهايات (${san}) أبطأ تنشيط الملك أو البيادق السالكة.`;
+      explanationEn = `An endgame technique inaccuracy (${san}) slowed down king activation or passed pawns.`;
     } else {
       category = 'positional_error';
       subTheme = 'piece_activity';
       explanationAr = `خطأ موضعي (${san}) قلّل من فاعلية قطعك وتناسقها في وسط الرقعة.`;
+      explanationEn = `A positional inaccuracy (${san}) reduced your piece activity and coordination in the center.`;
     }
   }
 
   return {
     category,
     categoryLabelAr: CATEGORY_ARABIC[category],
+    categoryLabelEn: CATEGORY_ENGLISH[category],
     subTheme,
     subThemeLabelAr: SUBTHEME_ARABIC[subTheme],
+    subThemeLabelEn: SUBTHEME_ENGLISH[subTheme],
     positionStateBefore: posContext.state,
     positionStateLabelAr: posContext.labelAr,
+    positionStateLabelEn: posContext.labelEn,
     isTimeTrouble,
     isFastError,
     timeRemainingSec: clockSeconds,
     timeSpentSec: timeSpentSeconds,
     pieceInvolved,
     pieceLabelAr: PIECE_ARABIC_NAMES[pieceInvolved] || 'قطعة',
+    pieceLabelEn: PIECE_ENGLISH_NAMES[pieceInvolved] || 'Piece',
     moveKind,
     moveKindLabelAr: MOVE_KIND_ARABIC[moveKind],
+    moveKindLabelEn: MOVE_KIND_ENGLISH[moveKind],
     explanationAr,
+    explanationEn,
     isHeuristic: true,
   };
 }
@@ -422,8 +592,14 @@ export function generatePuzzlesFromGames(
         classification: move.classification,
         theme,
         themeLabelAr: SUBTHEME_ARABIC[theme],
+        themeLabelEn: SUBTHEME_ENGLISH[theme],
         categoryLabelAr:
           move.mistakeAnnotation?.categoryLabelAr || 'خطأ تكتيكي',
+        categoryLabelEn:
+          move.mistakeAnnotation?.categoryLabelEn ||
+          (move.mistakeAnnotation?.category
+            ? CATEGORY_ENGLISH[move.mistakeAnnotation.category]
+            : 'Tactical Error'),
         phase: move.phase,
         difficulty,
         eco: game.eco,
@@ -431,6 +607,9 @@ export function generatePuzzlesFromGames(
         explanationAr:
           move.mistakeAnnotation?.explanationAr ||
           `لعبتَ ${move.san} مما خفض فرصة الفوز من ${move.winBefore.toFixed(0)}% إلى ${move.winAfter.toFixed(0)}%. النقلة الصحيحة كانت ${move.bestMoveSan || move.bestMoveUci}.`,
+        explanationEn:
+          move.mistakeAnnotation?.explanationEn ||
+          `You played ${move.san}, dropping winning chances from ${move.winBefore.toFixed(0)}% to ${move.winAfter.toFixed(0)}%. The best move was ${move.bestMoveSan || move.bestMoveUci}.`,
         opponentName: game.opponentName,
         gameDate: game.createdAt,
         intervalDays: existing?.intervalDays ?? 0,
@@ -519,6 +698,9 @@ export function extractRegretMoments(games: AnalyzedGame[]): RegretMoment[] {
         explanationAr:
           move.mistakeAnnotation?.explanationAr ||
           `خسارة ${winDrop.toFixed(1)}% من احتمالية الفوز بعد لعب ${move.san} بدلاً من ${move.bestMoveSan || move.bestMoveUci}.`,
+        explanationEn:
+          move.mistakeAnnotation?.explanationEn ||
+          `Lost ${winDrop.toFixed(1)}% winning chances by playing ${move.san} instead of ${move.bestMoveSan || move.bestMoveUci}.`,
         speed: game.speed,
         eco: game.eco,
       });
@@ -539,8 +721,10 @@ export function extractRegretMoments(games: AnalyzedGame[]): RegretMoment[] {
  */
 export function buildPersonalTrainingPlan(
   games: AnalyzedGame[],
-  puzzles: TrainingPuzzle[]
+  puzzles: TrainingPuzzle[],
+  language: AppLanguage = 'ar'
 ): TrainingRecommendation[] {
+  const isAr = language === 'ar';
   const totalGames = games.length;
 
   // 1. Tactical Blunders & Hanging Pieces / Forks
@@ -605,15 +789,24 @@ export function buildPersonalTrainingPlan(
   const rawRecs: Array<Omit<TrainingRecommendation, 'priority'> & { score: number }> = [
     {
       id: 'rec_tactics',
-      title: 'حماية القطع ورؤية التكتيكات المباشرة',
-      problemDescription:
-        'فقدان قطع غير محمية أو تفويت ضربات تكتيكية مباشرة (شوكات وربط) في مواقف حاسمة.',
+      title: isAr
+        ? 'حماية القطع ورؤية التكتيكات المباشرة'
+        : 'Protect Pieces & Spot Direct Tactics',
+      problemDescription: isAr
+        ? 'فقدان قطع غير محمية أو تفويت ضربات تكتيكية مباشرة (شوكات وربط) في مواقف حاسمة.'
+        : 'Leaving pieces undefended or missing direct tactical strikes (forks and pins) in critical positions.',
       sampleSize: totalGames,
       isLowSample: totalGames < 10,
-      evidenceText: `تكرّر ${totalTacticalMistakes} خطأ تكتيكي مباشر عبر ${gamesWithTacticalBlunders.length} من أصل ${totalGames} مباراة.`,
-      evidenceMetricLabel: `${totalTacticalMistakes} خطأ تكتيكي`,
+      evidenceText: isAr
+        ? `تكرّر ${totalTacticalMistakes} خطأ تكتيكي مباشر عبر ${gamesWithTacticalBlunders.length} من أصل ${formatGamesCount(totalGames, 'ar')}.`
+        : `${pluralEn(totalTacticalMistakes, 'direct tactical error')} occurred across ${gamesWithTacticalBlunders.length} of ${formatGamesCount(totalGames, 'en')}.`,
+      evidenceMetricLabel: isAr
+        ? `${totalTacticalMistakes} خطأ تكتيكي`
+        : pluralEn(totalTacticalMistakes, 'tactical error'),
       evidenceGameIds: gamesWithTacticalBlunders.map((g) => g.gameId),
-      suggestedExerciseTitle: 'قبل كل نقلة افحص: الكشّات، الأسر، والقطع غير المحمية على الرقعة، ثم درّب عينك على مواقفك التكتيكية المفقودة.',
+      suggestedExerciseTitle: isAr
+        ? 'قبل كل نقلة افحص: الكشّات، الأسر، والقطع غير المحمية على الرقعة، ثم درّب عينك على مواقفك التكتيكية المفقودة.'
+        : 'Before every move, check: Checks, Captures, and Undefended Pieces, then drill your missed tactical positions.',
       linkedTheme: 'hanging_piece',
       linkedPuzzleIds: puzzles
         .filter(
@@ -624,77 +817,118 @@ export function buildPersonalTrainingPlan(
             p.theme === 'mate_threat'
         )
         .map((p) => p.id),
-      successMetric:
-        'تقليل الأخطاء التكتيكية الفادحة إلى أقل من 0.5 خطأ في المباراة وحل 85% من تمارينك التكتيكية بنجاح.',
+      successMetric: isAr
+        ? 'تقليل الأخطاء التكتيكية الفادحة إلى أقل من 0.5 خطأ في المباراة وحل 85% من تمارينك التكتيكية بنجاح.'
+        : 'Reduce tactical blunders to under 0.5 per game and solve at least 85% of your tactical puzzles.',
       score: totalTacticalMistakes * 3 + gamesWithTacticalBlunders.length * 2,
     },
     {
       id: 'rec_conversion',
-      title: 'حسم المواقف الرابحة (+2.0) دون تراخٍ',
-      problemDescription:
-        'تصل لأفضلية واضحة (+2.0 أو أكثر) ثم تفقد السيطرة بسبب تبسيط غير مدروس أو تسرّع في الهجوم.',
+      title: isAr
+        ? 'حسم المواقف الرابحة (+2.0) دون تراخٍ'
+        : 'Convert Winning Positions (+2.0) Cleanly',
+      problemDescription: isAr
+        ? 'تصل لأفضلية واضحة (+2.0 أو أكثر) ثم تفقد السيطرة بسبب تبسيط غير مدروس أو تسرّع في الهجوم.'
+        : 'You reach a clear advantage (+2.0 or better) then lose control from hasty attacks or poor simplifications.',
       sampleSize: gamesReachedPlus2.length,
       isLowSample: gamesReachedPlus2.length < 10,
-      evidenceText: `وصلتَ لأفضلية +2.0 في ${gamesReachedPlus2.length} مباراة ولم تحسم الفوز في ${gamesFailedPlus2.length} منها.`,
-      evidenceMetricLabel: `${gamesFailedPlus2.length}/${gamesReachedPlus2.length} غير محسومة`,
+      evidenceText: isAr
+        ? `وصلتَ لأفضلية +2.0 في ${formatGamesCount(gamesReachedPlus2.length, 'ar')} ولم تحسم الفوز في ${gamesFailedPlus2.length} منها.`
+        : `Reached +2.0 advantage in ${formatGamesCount(gamesReachedPlus2.length, 'en')} and failed to convert ${gamesFailedPlus2.length}.`,
+      evidenceMetricLabel: isAr
+        ? `${gamesFailedPlus2.length}/${gamesReachedPlus2.length} غير محسومة`
+        : `${gamesFailedPlus2.length}/${gamesReachedPlus2.length} unconverted`,
       evidenceGameIds: gamesFailedPlus2.map((g) => g.gameId),
-      suggestedExerciseTitle: 'عندما تتفوّق بوضوح، ركّز أولاً على إغلاق فرص الخصم المضادة وتبديل القطع النشطة بدلاً من المخاطرة.',
+      suggestedExerciseTitle: isAr
+        ? 'عندما تتفوّق بوضوح، ركّز أولاً على إغلاق فرص الخصم المضادة وتبديل القطع النشطة بدلاً من المخاطرة.'
+        : 'When clearly ahead, focus first on shutting down opponent counterplay and trading active pieces instead of taking unnecessary risks.',
       linkedPhase: 'middlegame',
       linkedPuzzleIds: puzzles
         .filter((p) => p.cpBefore >= 120 || p.phase === 'middlegame')
         .map((p) => p.id),
-      successMetric:
-        'رفع نسبة تحويل مواقف (+2.0) إلى فوز فعلي إلى 85% فأعلى في مبارياتك القادمة.',
+      successMetric: isAr
+        ? 'رفع نسبة تحويل مواقف (+2.0) إلى فوز فعلي إلى 85% فأعلى في مبارياتك القادمة.'
+        : 'Raise your +2.0 advantage conversion rate to 85% or higher in upcoming games.',
       score: gamesFailedPlus2.length * 6,
     },
     {
       id: 'rec_openings',
-      title: 'تحسين دقة أول 15 نقلة في الافتتاح',
-      problemDescription:
-        'خروج مبكر عن خطط الافتتاح السليمة يمنح الخصم مبادرة قبل اكتمال نشر القطع.',
+      title: isAr
+        ? 'تحسين دقة أول 15 نقلة في الافتتاح'
+        : 'Improve First-15-Move Opening Accuracy',
+      problemDescription: isAr
+        ? 'خروج مبكر عن خطط الافتتاح السليمة يمنح الخصم مبادرة قبل اكتمال نشر القطع.'
+        : 'Early deviations from sound opening plans hand your opponent the initiative before development is complete.',
       sampleSize: totalGames,
       isLowSample: totalGames < 10,
-      evidenceText: `متوسط دقتك في أول 15 نقلة هو ${avgOpeningAcc.toFixed(1)}% مع ${lowOpeningAccGames.length} مباراة دون 82%.`,
-      evidenceMetricLabel: `دقة افتتاح ${avgOpeningAcc.toFixed(1)}%`,
+      evidenceText: isAr
+        ? `متوسط دقتك في أول 15 نقلة هو ${avgOpeningAcc.toFixed(1)}% مع ${formatGamesCount(lowOpeningAccGames.length, 'ar')} دون 82%.`
+        : `Your average accuracy in the first 15 moves is ${avgOpeningAcc.toFixed(1)}% with ${formatGamesCount(lowOpeningAccGames.length, 'en')} below 82%.`,
+      evidenceMetricLabel: isAr
+        ? `دقة افتتاح ${avgOpeningAcc.toFixed(1)}%`
+        : `Opening Acc ${avgOpeningAcc.toFixed(1)}%`,
       evidenceGameIds: lowOpeningAccGames.map((g) => g.gameId),
-      suggestedExerciseTitle: 'راجع أول خطأ يظهر في افتتاحياتك الأقل دقة وثبّت خطة نشر القطع والتبييت المبكر قبل بدء الهجوم.',
+      suggestedExerciseTitle: isAr
+        ? 'راجع أول خطأ يظهر في افتتاحياتك الأقل دقة وثبّت خطة نشر القطع والتبييت المبكر قبل بدء الهجوم.'
+        : 'Review the first mistake in your lowest-accuracy openings and lock in piece development and early castling before attacking.',
       linkedPhase: 'opening',
       linkedPuzzleIds: puzzles.filter((p) => p.phase === 'opening').map((p) => p.id),
-      successMetric:
-        'الوصول إلى متوسط دقة ≥ 88% في أول 15 نقلة وتقليص أخطاء الافتتاح المبكرة.',
+      successMetric: isAr
+        ? 'الوصول إلى متوسط دقة ≥ 88% في أول 15 نقلة وتقليص أخطاء الافتتاح المبكرة.'
+        : 'Reach ≥ 88% average accuracy in the first 15 moves and cut down early opening errors.',
       score: lowOpeningAccGames.length * 4 + Math.max(0, 88 - avgOpeningAcc),
     },
     {
       id: 'rec_time',
-      title: 'ضبط إيقاع التفكير وتجنّب التسرّع',
-      problemDescription:
-        'نقلات سريعة (أقل من 3 ثوانٍ) في مواقف معقدة أو أخطاء تحت ضغط الساعة.',
+      title: isAr
+        ? 'ضبط إيقاع التفكير وتجنّب التسرّع'
+        : 'Pace Your Thinking & Avoid Impulsive Moves',
+      problemDescription: isAr
+        ? 'نقلات سريعة (أقل من 3 ثوانٍ) في مواقف معقدة أو أخطاء تحت ضغط الساعة.'
+        : 'Fast moves (under 3 seconds) in sharp positions or errors committed under time trouble.',
       sampleSize: totalGames,
       isLowSample: totalGames < 10,
-      evidenceText: `تم رصد ${fastErrorCount} خطأ سريع أو تحت ضغط الوقت عبر ${gamesWithFastOrTimeErrors.length} مباراة.`,
-      evidenceMetricLabel: `${fastErrorCount} خطأ سريع`,
+      evidenceText: isAr
+        ? `تم رصد ${fastErrorCount} خطأ سريع أو تحت ضغط الوقت عبر ${formatGamesCount(gamesWithFastOrTimeErrors.length, 'ar')}.`
+        : `Detected ${pluralEn(fastErrorCount, 'fast or time-trouble error')} across ${formatGamesCount(gamesWithFastOrTimeErrors.length, 'en')}.`,
+      evidenceMetricLabel: isAr
+        ? `${fastErrorCount} خطأ سريع`
+        : pluralEn(fastErrorCount, 'fast error'),
       evidenceGameIds: gamesWithFastOrTimeErrors.map((g) => g.gameId),
-      suggestedExerciseTitle: 'خصّص 10–15 ثانية على الأقل عند أي اشتباك بالوسط أو تهديد مباشر، ولا تردّ فورياً على نقلة مفاجئة من الخصم.',
+      suggestedExerciseTitle: isAr
+        ? 'خصّص 10–15 ثانية على الأقل عند أي اشتباك بالوسط أو تهديد مباشر، ولا تردّ فورياً على نقلة مفاجئة من الخصم.'
+        : 'Spend at least 10–15 seconds on any central tension or direct threat, and avoid instant replies to surprise moves.',
       linkedPuzzleIds: puzzles.filter((p) => p.difficulty !== 'easy').map((p) => p.id),
-      successMetric:
-        'خفض الأخطاء المرتكبة في أقل من 3 ثوانٍ بنسبة 70% خلال الجلسات القادمة.',
+      successMetric: isAr
+        ? 'خفض الأخطاء المرتكبة في أقل من 3 ثوانٍ بنسبة 70% خلال الجلسات القادمة.'
+        : 'Cut errors made in under 3 seconds by 70% over your upcoming sessions.',
       score: fastErrorCount * 3 + gamesWithFastOrTimeErrors.length * 3,
     },
     {
       id: 'rec_endgame',
-      title: 'رفع كفاءة النهايات وتنشيط الملك',
-      problemDescription:
-        'خسارة نهايات متعادلة أو قابلة للدفاع نتيجة سلبية الملك أو أخطاء في هيكل البيادق.',
+      title: isAr
+        ? 'رفع كفاءة النهايات وتنشيط الملك'
+        : 'Sharpen Endgame Technique & King Activity',
+      problemDescription: isAr
+        ? 'خسارة نهايات متعادلة أو قابلة للدفاع نتيجة سلبية الملك أو أخطاء في هيكل البيادق.'
+        : 'Losing equal or holdable endgames due to a passive king or pawn-structure inaccuracies.',
       sampleSize: endgameGames.length,
       isLowSample: endgameGames.length < 10,
-      evidenceText: `وصلتَ للنهاية في ${endgameGames.length} مباراة وخسرتَ ${lostEndgameGames.length} منها.`,
-      evidenceMetricLabel: `${lostEndgameGames.length}/${endgameGames.length} نهاية خاسرة`,
+      evidenceText: isAr
+        ? `وصلتَ للنهاية في ${formatGamesCount(endgameGames.length, 'ar')} وخسرتَ ${lostEndgameGames.length} منها.`
+        : `Reached the endgame in ${formatGamesCount(endgameGames.length, 'en')} and lost ${lostEndgameGames.length}.`,
+      evidenceMetricLabel: isAr
+        ? `${lostEndgameGames.length}/${endgameGames.length} نهاية خاسرة`
+        : `${lostEndgameGames.length}/${endgameGames.length} lost endgames`,
       evidenceGameIds: lostEndgameGames.map((g) => g.gameId),
-      suggestedExerciseTitle: 'حرّك الملك نحو المركز مبكراً في النهايات، حافظ على نشاط الرخ خلف البيادق السالكة، وتدرّب على مواقف النهايات من مبارياتك.',
+      suggestedExerciseTitle: isAr
+        ? 'حرّك الملك نحو المركز مبكراً في النهايات، حافظ على نشاط الرخ خلف البيادق السالكة، وتدرّب على مواقف النهايات من مبارياتك.'
+        : 'Activate your king toward the center early in endgames, keep rooks behind passed pawns, and drill your endgame positions.',
       linkedPhase: 'endgame',
       linkedPuzzleIds: puzzles.filter((p) => p.phase === 'endgame').map((p) => p.id),
-      successMetric:
-        'رفع دقة مرحلة النهاية إلى ≥ 85% وخفض خسائر النهايات المتكافئة لأقل من 20%.',
+      successMetric: isAr
+        ? 'رفع دقة مرحلة النهاية إلى ≥ 85% وخفض خسائر النهايات المتكافئة لأقل من 20%.'
+        : 'Raise endgame accuracy to ≥ 85% and reduce equal-endgame losses below 20%.',
       score: lostEndgameGames.length * 5,
     },
   ];

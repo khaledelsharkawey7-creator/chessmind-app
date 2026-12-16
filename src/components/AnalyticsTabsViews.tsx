@@ -32,6 +32,17 @@ import {
   filterOpeningFamilies,
   OpeningColorFilter,
 } from '../utils/phase2Helpers';
+import { resolveMistakeExplanation } from '../utils/mistakeClassifier';
+import {
+  formatFamiliesCount,
+  formatGamesCount,
+  formatMistakesCount,
+  formatMovesCount,
+  formatTimeClassLabel,
+  formatTimesCount,
+  formatVariationsCount,
+  localizeFallbackOpeningName,
+} from '../utils/i18nHelpers';
 import { BoardArrow, ChessBoard } from './ChessBoard';
 import { EvaluationBar } from './EvaluationBar';
 import { InlineExplorerPanel, useInlineExplorer } from './InlineExplorerPanel';
@@ -73,6 +84,7 @@ interface MistakeBoardItem {
   cpAfter: number;
   winDrop: number;
   explanationAr: string;
+  explanationEn: string;
   eco: string;
 }
 
@@ -82,45 +94,53 @@ const DistributionCard: React.FC<{
   title: string;
   subtitle?: string;
   buckets: DistributionBucket[];
+  language?: AppLanguage;
   onSelectBucket: (b: DistributionBucket) => void;
-}> = ({ title, subtitle, buckets, onSelectBucket }) => (
-  <div className="p-4 rounded-lg border border-[var(--cm-border)] bg-[var(--cm-card-elevated)] shadow-xs space-y-3">
-    <div>
-      <h3 className="text-sm font-bold">{title}</h3>
-      {subtitle && (
-        <p className="text-[11px] text-[var(--cm-text-muted)] mt-0.5">
-          {subtitle}
-        </p>
-      )}
-    </div>
-    <div className="space-y-2.5">
-      {buckets.map((b) => (
-        <div key={b.key} className="space-y-1">
-          <div className="flex items-center justify-between text-xs">
-            <span className="font-medium">{b.labelAr}</span>
-            <button
-              type="button"
-              onClick={() => onSelectBucket(b)}
-              className="font-mono font-bold text-[var(--cm-text)] hover:text-[var(--accent)] hover:underline inline-flex items-center gap-1 tabular-nums"
-              title="اضغط لعرض المباريات المنتجة لهذا الرقم"
-            >
-              <span>
-                {b.count} ({b.percentage}%)
-              </span>
-              <ArrowUpRight className="w-3 h-3" />
-            </button>
+}> = ({ title, subtitle, buckets, language = 'ar', onSelectBucket }) => {
+  const isAr = language === 'ar';
+  return (
+    <div className="p-4 rounded-lg border border-[var(--cm-border)] bg-[var(--cm-card-elevated)] shadow-xs space-y-3">
+      <div>
+        <h3 className="text-sm font-bold">{title}</h3>
+        {subtitle && (
+          <p className="text-[11px] text-[var(--cm-text-muted)] mt-0.5">
+            {subtitle}
+          </p>
+        )}
+      </div>
+      <div className="space-y-2.5">
+        {buckets.map((b) => (
+          <div key={b.key} className="space-y-1">
+            <div className="flex items-center justify-between text-xs">
+              <span className="font-medium">{isAr ? b.labelAr : b.labelEn}</span>
+              <button
+                type="button"
+                onClick={() => onSelectBucket(b)}
+                className="font-mono font-bold text-[var(--cm-text)] hover:text-[var(--accent)] hover:underline inline-flex items-center gap-1 tabular-nums"
+                title={
+                  isAr
+                    ? 'اضغط لعرض المباريات المنتجة لهذا الرقم'
+                    : 'Click to view the games behind this metric'
+                }
+              >
+                <span>
+                  {b.count} ({b.percentage}%)
+                </span>
+                <ArrowUpRight className="w-3 h-3" />
+              </button>
+            </div>
+            <div className="w-full h-2 rounded-sm bg-[var(--cm-surface-alt)] overflow-hidden">
+              <div
+                className="h-full bg-[var(--accent)] transition-all duration-200"
+                style={{ width: `${Math.min(100, b.percentage)}%` }}
+              />
+            </div>
           </div>
-          <div className="w-full h-2 rounded-sm bg-[var(--cm-surface-alt)] overflow-hidden">
-            <div
-              className="h-full bg-[var(--accent)] transition-all duration-200"
-              style={{ width: `${Math.min(100, b.percentage)}%` }}
-            />
-          </div>
-        </div>
-      ))}
+        ))}
+      </div>
     </div>
-  </div>
-);
+  );
+};
 
 export const OpeningsAnalyticsView: React.FC<OpeningsAnalyticsProps> = ({
   analytics,
@@ -181,7 +201,9 @@ export const OpeningsAnalyticsView: React.FC<OpeningsAnalyticsProps> = ({
           <h3 className="text-sm font-bold text-[var(--cm-text)]">{title}</h3>
         </div>
         <span className="text-xs text-[var(--cm-text-muted)] font-mono">
-          {isAr ? `${families.length} عائلة افتتاح` : `${families.length} families`}
+          {isAr
+            ? `${formatFamiliesCount(families.length, 'ar')} افتتاح`
+            : formatFamiliesCount(families.length, 'en')}
         </span>
       </div>
 
@@ -240,50 +262,55 @@ export const OpeningsAnalyticsView: React.FC<OpeningsAnalyticsProps> = ({
                           {fam.ecoRange}
                         </span>
                         <span className="font-bold text-xs sm:text-sm text-[var(--cm-text)] [overflow-wrap:anywhere]">
-                          {fam.familyName}
+                          {localizeFallbackOpeningName(fam.familyName, language)}
                         </span>
                         <span className="text-[11px] text-[var(--cm-text-muted)]">
-                          ({fam.variations.length}{' '}
-                          {fam.variations.length === 1 ? 'تفريع' : 'تفريعات'})
+                          ({formatVariationsCount(fam.variations.length, language)})
                         </span>
                       </div>
                     </button>
                   </div>
 
                   {/* Family Aggregate Stats */}
-                  <div className="flex flex-wrap items-center justify-between sm:justify-end gap-x-4 gap-y-1.5 text-xs tabular-nums pr-7 sm:pr-0">
+                  <div className="flex flex-wrap items-center justify-between sm:justify-end gap-x-4 gap-y-1.5 text-xs tabular-nums ps-7 sm:ps-0">
                     <button
                       type="button"
                       onClick={() =>
                         onOpenGamesDrawer(
-                          `مباريات عائلة ${fam.familyName} (${
-                            fam.color === 'white' ? 'أبيض' : 'أسود'
-                          })`,
+                          isAr
+                            ? `مباريات عائلة ${localizeFallbackOpeningName(fam.familyName, 'ar')} (${
+                                fam.color === 'white' ? 'أبيض' : 'أسود'
+                              })`
+                            : `${localizeFallbackOpeningName(fam.familyName, 'en')} Games (${
+                                fam.color === 'white' ? 'White' : 'Black'
+                              })`,
                           fam.gameIds
                         )
                       }
                       className="cm-press font-mono font-bold text-[var(--cm-text)] hover:underline inline-flex items-center gap-1 whitespace-nowrap"
                     >
-                      <span>{fam.gamesCount} مباراة</span>
+                      <span>{formatGamesCount(fam.gamesCount, language)}</span>
                       <ArrowUpRight className="w-3 h-3" />
                     </button>
 
                     <div className="font-mono text-[11px] sm:text-xs flex items-center gap-1.5 whitespace-nowrap">
                       <span className="text-[var(--cm-text)] font-bold">
-                        {fam.winPct}% فوز
+                        {fam.winPct}% {isAr ? 'فوز' : 'Win'}
                       </span>
                       <span className="text-[var(--cm-text-muted)]">·</span>
                       <span className="text-[var(--cm-text-muted)]">
-                        {fam.drawPct}% تعادل
+                        {fam.drawPct}% {isAr ? 'تعادل' : 'Draw'}
                       </span>
                       <span className="text-[var(--cm-text-muted)]">·</span>
                       <span className="text-[#B91C1C] dark:text-[#F87171]">
-                        {fam.lossPct}% خسارة
+                        {fam.lossPct}% {isAr ? 'خسارة' : 'Loss'}
                       </span>
                     </div>
 
                     <div className="font-mono text-[11px] sm:text-xs font-semibold text-[var(--cm-text)] whitespace-nowrap">
-                      دقة {fam.avgAccuracy.toFixed(1)}%
+                      {isAr
+                        ? `دقة ${fam.avgAccuracy.toFixed(1)}%`
+                        : `Acc ${fam.avgAccuracy.toFixed(1)}%`}
                     </div>
                   </div>
                 </div>
@@ -298,7 +325,7 @@ export const OpeningsAnalyticsView: React.FC<OpeningsAnalyticsProps> = ({
                       <div
                         key={v.key}
                         data-testid="opening-variation-row"
-                        className="py-2.5 px-3 sm:px-6 pr-8 sm:pr-11 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs hover:bg-[var(--cm-surface-alt)]/50"
+                        className="py-2.5 px-3 sm:px-6 ps-8 sm:ps-11 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs hover:bg-[var(--cm-surface-alt)]/50"
                       >
                         <div className="min-w-0 flex-1 flex flex-wrap items-center gap-1.5">
                           <span
@@ -308,10 +335,10 @@ export const OpeningsAnalyticsView: React.FC<OpeningsAnalyticsProps> = ({
                             {v.eco}
                           </span>
                           <span className="font-medium text-[var(--cm-text)] [overflow-wrap:anywhere]">
-                            {v.variationName}
+                            {localizeFallbackOpeningName(v.variationName, language)}
                           </span>
                           <span className="text-[11px] text-[var(--cm-text-muted)] font-mono">
-                            (خروج نظرية #{v.avgOutOfBookMove})
+                            ({isAr ? `خروج نظرية #${v.avgOutOfBookMove}` : `Out of book #${v.avgOutOfBookMove}`})
                           </span>
                         </div>
 
@@ -320,13 +347,15 @@ export const OpeningsAnalyticsView: React.FC<OpeningsAnalyticsProps> = ({
                             type="button"
                             onClick={() =>
                               onOpenGamesDrawer(
-                                `مباريات ${v.eco} ${v.openingName}`,
+                                isAr
+                                  ? `مباريات ${v.eco} ${localizeFallbackOpeningName(v.openingName, 'ar')}`
+                                  : `Games: ${v.eco} ${localizeFallbackOpeningName(v.openingName, 'en')}`,
                                 v.gameIds
                               )
                             }
                             className="cm-press font-bold text-[var(--cm-text)] hover:underline inline-flex items-center gap-0.5 whitespace-nowrap"
                           >
-                            <span>{v.gamesCount} مباراة</span>
+                            <span>{formatGamesCount(v.gamesCount, language)}</span>
                             <ArrowUpRight className="w-3 h-3" />
                           </button>
                           <span className="whitespace-nowrap">
@@ -343,7 +372,9 @@ export const OpeningsAnalyticsView: React.FC<OpeningsAnalyticsProps> = ({
                             </span>
                           </span>
                           <span className="font-semibold text-[var(--cm-text)] whitespace-nowrap">
-                            دقة الافتتاح {v.avgAccuracy15.toFixed(1)}%
+                            {isAr
+                              ? `دقة الافتتاح ${v.avgAccuracy15.toFixed(1)}%`
+                              : `Opening Acc ${v.avgAccuracy15.toFixed(1)}%`}
                           </span>
                         </div>
                       </div>
@@ -414,7 +445,11 @@ export const OpeningsAnalyticsView: React.FC<OpeningsAnalyticsProps> = ({
         <div className="p-4 rounded-lg border border-[var(--cm-border)] bg-[var(--cm-surface)] space-y-3">
           <h3 className="text-sm font-bold flex items-center gap-2 text-[var(--cm-text)]">
             <Award className="w-4 h-4 shrink-0" />
-            <span>أفضل 3 افتتاحيات أداءً ودقةً</span>
+            <span>
+              {isAr
+                ? 'أفضل 3 افتتاحيات أداءً ودقةً'
+                : 'Top 3 Best Performing Openings'}
+            </span>
           </h3>
           <div className="divide-y divide-[var(--cm-border)] text-xs">
             {analytics.best3Openings.map((op, i) => (
@@ -427,19 +462,28 @@ export const OpeningsAnalyticsView: React.FC<OpeningsAnalyticsProps> = ({
                   <span dir="ltr" className="font-mono font-bold text-[var(--cm-text)]">
                     {op.eco}
                   </span>{' '}
-                  <span className="font-semibold [overflow-wrap:anywhere]">{op.openingName}</span>{' '}
+                  <span className="font-semibold [overflow-wrap:anywhere]">
+                    {localizeFallbackOpeningName(op.openingName, language)}
+                  </span>{' '}
                   <span className="text-[var(--cm-text-muted)]">
-                    ({op.color === 'white' ? 'أبيض' : 'أسود'})
+                    ({op.color === 'white' ? (isAr ? 'أبيض' : 'White') : isAr ? 'أسود' : 'Black'})
                   </span>
                 </div>
                 <button
                   type="button"
                   onClick={() =>
-                    onOpenGamesDrawer(`أفضل افتتاحية: ${op.eco} ${op.openingName}`, op.gameIds)
+                    onOpenGamesDrawer(
+                      isAr
+                        ? `أفضل افتتاحية: ${op.eco} ${localizeFallbackOpeningName(op.openingName, 'ar')}`
+                        : `Top Opening: ${op.eco} ${localizeFallbackOpeningName(op.openingName, 'en')}`,
+                      op.gameIds
+                    )
                   }
                   className="cm-press font-mono font-bold text-[var(--cm-text)] hover:underline shrink-0 tabular-nums"
                 >
-                  {op.winPct}% فوز · دقة {op.avgAccuracy15}% ({op.gamesCount} مباريات)
+                  {isAr
+                    ? `${op.winPct}% فوز · دقة ${op.avgAccuracy15}% (${formatGamesCount(op.gamesCount, 'ar')})`
+                    : `${op.winPct}% Win · Acc ${op.avgAccuracy15}% (${formatGamesCount(op.gamesCount, 'en')})`}
                 </button>
               </div>
             ))}
@@ -449,7 +493,11 @@ export const OpeningsAnalyticsView: React.FC<OpeningsAnalyticsProps> = ({
         <div className="p-4 rounded-lg border border-[var(--cm-border)] bg-[var(--cm-surface)] space-y-3">
           <h3 className="text-sm font-bold flex items-center gap-2 text-[#B91C1C] dark:text-[#F87171]">
             <TrendingDown className="w-4 h-4 shrink-0" />
-            <span>أسوأ 3 افتتاحيات تحتاج إلى مراجعة</span>
+            <span>
+              {isAr
+                ? 'أسوأ 3 افتتاحيات تحتاج إلى مراجعة'
+                : '3 Openings Most in Need of Review'}
+            </span>
           </h3>
           <div className="divide-y divide-[var(--cm-border)] text-xs">
             {analytics.worst3Openings.map((op, i) => (
@@ -462,19 +510,28 @@ export const OpeningsAnalyticsView: React.FC<OpeningsAnalyticsProps> = ({
                   <span dir="ltr" className="font-mono font-semibold text-[#B91C1C] dark:text-[#F87171]">
                     {op.eco}
                   </span>{' '}
-                  <span className="font-semibold [overflow-wrap:anywhere]">{op.openingName}</span>{' '}
+                  <span className="font-semibold [overflow-wrap:anywhere]">
+                    {localizeFallbackOpeningName(op.openingName, language)}
+                  </span>{' '}
                   <span className="text-[var(--cm-text-muted)]">
-                    ({op.color === 'white' ? 'أبيض' : 'أسود'})
+                    ({op.color === 'white' ? (isAr ? 'أبيض' : 'White') : isAr ? 'أسود' : 'Black'})
                   </span>
                 </div>
                 <button
                   type="button"
                   onClick={() =>
-                    onOpenGamesDrawer(`افتتاحية بحاجة للمراجعة: ${op.eco} ${op.openingName}`, op.gameIds)
+                    onOpenGamesDrawer(
+                      isAr
+                        ? `افتتاحية بحاجة للمراجعة: ${op.eco} ${localizeFallbackOpeningName(op.openingName, 'ar')}`
+                        : `Opening to Review: ${op.eco} ${localizeFallbackOpeningName(op.openingName, 'en')}`,
+                      op.gameIds
+                    )
                   }
                   className="cm-press font-mono font-semibold text-[#B91C1C] dark:text-[#F87171] hover:underline shrink-0 tabular-nums"
                 >
-                  {op.lossPct}% خسارة · دقة {op.avgAccuracy15}% ({op.gamesCount} مباريات)
+                  {isAr
+                    ? `${op.lossPct}% خسارة · دقة ${op.avgAccuracy15}% (${formatGamesCount(op.gamesCount, 'ar')})`
+                    : `${op.lossPct}% Loss · Acc ${op.avgAccuracy15}% (${formatGamesCount(op.gamesCount, 'en')})`}
                 </button>
               </div>
             ))}
@@ -567,10 +624,12 @@ export const OpeningsAnalyticsView: React.FC<OpeningsAnalyticsProps> = ({
 export const MistakesAnalyticsView: React.FC<MistakesAnalyticsProps> = ({
   analytics,
   games = [],
+  language = 'ar',
   isBatchAnalyzing = false,
   onOpenGamesDrawer,
   onOpenGameAtPly,
 }) => {
+  const isAr = language === 'ar';
   const mistakeItems: MistakeBoardItem[] = useMemo(() => {
     const list: MistakeBoardItem[] = [];
     for (const g of games) {
@@ -598,6 +657,11 @@ export const MistakesAnalyticsView: React.FC<MistakesAnalyticsProps> = ({
           explanationAr:
             m.mistakeAnnotation?.explanationAr ||
             `خطأ في النقلة ${m.moveNumber} (${m.san}) تسبّب بخسارة ${m.winLoss.toFixed(1)}% من فرص الفوز.`,
+          explanationEn: resolveMistakeExplanation(m.mistakeAnnotation, 'en', {
+            san: m.san,
+            bestSan: m.bestMoveSan || m.bestMoveUci,
+            winDrop: m.winLoss,
+          }),
           eco: g.eco,
         });
       }
@@ -626,7 +690,7 @@ export const MistakesAnalyticsView: React.FC<MistakesAnalyticsProps> = ({
         from: activeMistake.bestMoveUci.slice(0, 2),
         to: activeMistake.bestMoveUci.slice(2, 4),
         color: 'black',
-        label: 'أفضل نقلة',
+        label: isAr ? 'أفضل نقلة' : 'Best move',
       });
     }
     if (activeMistake.playedMoveUci && activeMistake.playedMoveUci.length >= 4) {
@@ -634,11 +698,11 @@ export const MistakesAnalyticsView: React.FC<MistakesAnalyticsProps> = ({
         from: activeMistake.playedMoveUci.slice(0, 2),
         to: activeMistake.playedMoveUci.slice(2, 4),
         color: 'red',
-        label: 'النقلة الخاطئة',
+        label: isAr ? 'النقلة الخاطئة' : 'Mistake played',
       });
     }
     return arr;
-  }, [activeMistake]);
+  }, [activeMistake, isAr]);
 
   const handleMistakeBoardMove = (uci: string) => {
     if (!activeMistake) return;
@@ -651,7 +715,7 @@ export const MistakesAnalyticsView: React.FC<MistakesAnalyticsProps> = ({
 
   return (
     <div className="space-y-6">
-      {/* Interactive Mistakes Board with compact 'وضع المستكشف' toggle right above the board */}
+      {/* Interactive Mistakes Board with compact Explorer toggle right above the board */}
       {activeMistake && (
         <section
           data-testid="mistakes-board-section"
@@ -661,10 +725,16 @@ export const MistakesAnalyticsView: React.FC<MistakesAnalyticsProps> = ({
             <div>
               <h3 className="text-base font-bold flex items-center gap-2">
                 <ShieldAlert className="w-4 h-4 text-[#B91C1C] dark:text-[#F87171]" />
-                <span>رقعة مراجعة الأخطاء (مع وضع المستكشف المدمج)</span>
+                <span>
+                  {isAr
+                    ? 'رقعة مراجعة الأخطاء (مع وضع المستكشف المدمج)'
+                    : 'Mistakes Review Board (with Inline Explorer)'}
+                </span>
               </h3>
               <p className="text-xs text-[var(--cm-text-muted)] mt-0.5">
-                اضغط «وضع المستكشف» فوق الرقعة أو حرّك أي قطعة لتجربة نقلات بديلة لم تُلعب في المباراة مع تقييم فوري.
+                {isAr
+                  ? 'اضغط «وضع المستكشف» فوق الرقعة أو حرّك أي قطعة لتجربة نقلات بديلة لم تُلعب في المباراة مع تقييم فوري.'
+                  : 'Click "Explorer Mode" above the board or move any piece to test alternative lines with instant Stockfish eval.'}
               </p>
             </div>
             <button
@@ -672,7 +742,9 @@ export const MistakesAnalyticsView: React.FC<MistakesAnalyticsProps> = ({
               onClick={() => onOpenGameAtPly(activeMistake.gameId, activeMistake.ply)}
               className="cm-press px-3 py-1.5 text-xs font-semibold rounded-md bg-[var(--cm-accent)] text-[var(--cm-accent-fg)] hover:bg-[var(--cm-accent-hover)]"
             >
-              فتح المباراة عند النقلة #{activeMistake.moveNumber}
+              {isAr
+                ? `فتح المباراة عند النقلة #${activeMistake.moveNumber}`
+                : `Open game at Move #${activeMistake.moveNumber}`}
             </button>
           </div>
 
@@ -687,6 +759,7 @@ export const MistakesAnalyticsView: React.FC<MistakesAnalyticsProps> = ({
                   }
                   orientation={activeMistake.userColor}
                   interactive={true}
+                  language={language}
                   lastMoveUci={
                     inlineExplorer.isActive ? inlineExplorer.lastMoveUci : undefined
                   }
@@ -706,9 +779,11 @@ export const MistakesAnalyticsView: React.FC<MistakesAnalyticsProps> = ({
                         inlineExplorer.startAtPosition(baseMistakeFen);
                       }
                     },
-                    label: 'وضع المستكشف',
-                    activeLabel: 'إغلاق وضع المستكشف',
-                    statusHint: 'مفعّل — جرّب أي نقلة حتى التي لم تُلعب',
+                    label: isAr ? 'وضع المستكشف' : 'Explorer Mode',
+                    activeLabel: isAr ? 'إغلاق وضع المستكشف' : 'Close Explorer',
+                    statusHint: isAr
+                      ? 'مفعّل — جرّب أي نقلة حتى التي لم تُلعب'
+                      : 'Active — try any move freely on the board',
                     testId: 'mistakes-board-explorer-btn',
                   }}
                   evalBar={
@@ -726,6 +801,7 @@ export const MistakesAnalyticsView: React.FC<MistakesAnalyticsProps> = ({
                       isSearching={
                         inlineExplorer.isActive && inlineExplorer.isSearching
                       }
+                      language={language}
                     />
                   }
                   onMove={handleMistakeBoardMove}
@@ -736,8 +812,13 @@ export const MistakesAnalyticsView: React.FC<MistakesAnalyticsProps> = ({
                 <InlineExplorerPanel
                   controller={inlineExplorer}
                   isBatchAnalyzing={isBatchAnalyzing}
-                  exitLabelAr="العودة لموقف الخطأ"
-                  subtitleAr="تجربة حرة لأي نقلة بديلة على رقعة الأخطاء"
+                  language={language}
+                  exitLabelAr={isAr ? 'العودة لموقف الخطأ' : 'Back to Mistake'}
+                  subtitleAr={
+                    isAr
+                      ? 'تجربة حرة لأي نقلة بديلة على رقعة الأخطاء'
+                      : 'Free exploration of alternative moves on the mistakes board'
+                  }
                 />
               </div>
             </div>
@@ -746,29 +827,31 @@ export const MistakesAnalyticsView: React.FC<MistakesAnalyticsProps> = ({
               <div className="p-3.5 rounded-lg border border-[var(--cm-border)] bg-[var(--cm-surface-alt)]/70 text-xs space-y-1.5">
                 <div className="flex items-center justify-between gap-2">
                   <span className="font-bold">
-                    ضد {activeMistake.opponentName} · النقلة {activeMistake.moveNumber} ({activeMistake.eco})
+                    {isAr
+                      ? `ضد ${activeMistake.opponentName} · النقلة ${activeMistake.moveNumber} (${activeMistake.eco})`
+                      : `vs ${activeMistake.opponentName} · Move ${activeMistake.moveNumber} (${activeMistake.eco})`}
                   </span>
                   <span className="font-mono font-bold text-[#B91C1C] dark:text-[#F87171]">
-                    -{activeMistake.winDrop}% Win%
+                    {isAr ? `-${activeMistake.winDrop}% نسبة فوز` : `-${activeMistake.winDrop}% Win%`}
                   </span>
                 </div>
                 <div className="flex flex-wrap items-center gap-3">
                   <span>
-                    لعبتَ:{' '}
+                    {isAr ? 'لعبتَ:' : 'Played:'}{' '}
                     <strong dir="ltr" className="font-mono text-[#B91C1C] dark:text-[#F87171]">
                       {activeMistake.playedMoveSan} ({activeMistake.classification === 'Blunder' ? '??' : '?'})
                     </strong>
                   </span>
                   <span>·</span>
                   <span>
-                    الأفضل:{' '}
+                    {isAr ? 'الأفضل:' : 'Best:'}{' '}
                     <strong dir="ltr" className="font-mono text-[var(--cm-text)]">
                       {activeMistake.bestMoveSan}
                     </strong>
                   </span>
                 </div>
                 <p className="text-[var(--cm-text-muted)] leading-relaxed">
-                  {activeMistake.explanationAr}
+                  {isAr ? activeMistake.explanationAr : activeMistake.explanationEn}
                 </p>
               </div>
 
@@ -780,7 +863,7 @@ export const MistakesAnalyticsView: React.FC<MistakesAnalyticsProps> = ({
                       key={item.id}
                       type="button"
                       onClick={() => setSelectedMistakeIdx(idx)}
-                      className={`cm-press w-full text-right px-3 py-2.5 flex items-center justify-between gap-2 text-xs ${
+                      className={`cm-press w-full text-start px-3 py-2.5 flex items-center justify-between gap-2 text-xs ${
                         isSel
                           ? 'bg-[var(--cm-accent-soft)] font-bold'
                           : 'hover:bg-[var(--cm-surface-alt)]/70'
@@ -790,7 +873,9 @@ export const MistakesAnalyticsView: React.FC<MistakesAnalyticsProps> = ({
                         <span className="font-mono text-[#B91C1C] dark:text-[#F87171] font-bold">
                           #{idx + 1}
                         </span>{' '}
-                        <span>ضد {item.opponentName}</span>{' '}
+                        <span>
+                          {isAr ? `ضد ${item.opponentName}` : `vs ${item.opponentName}`}
+                        </span>{' '}
                         <span dir="ltr" className="font-mono text-[var(--cm-text-muted)]">
                           ({item.moveNumber}. {item.playedMoveSan} → {item.bestMoveSan})
                         </span>
@@ -811,78 +896,110 @@ export const MistakesAnalyticsView: React.FC<MistakesAnalyticsProps> = ({
       <div className="p-3.5 rounded-lg border border-[var(--cm-border)] bg-[var(--cm-surface-alt)] text-xs text-[var(--cm-text)] flex items-start gap-2.5">
         <Info className="w-4 h-4 text-[var(--cm-accent)] shrink-0 mt-0.5" />
         <div>
-          <strong>توضيح منهجية التصنيف:</strong> يعتمد تصنيف جودة النقلات (خطأ طفيف، خطأ، خطأ فادح) على مقدار تغيّر فرص الفوز وفق تحليل المحرك، بينما يعتمد تحديد{' '}
-          <strong>نوع الخطأ التكتيكي أو الموضعي</strong> (قطعة معلقة، شوكة، ربط، هيكل
-          بيادق، تبسيط خاطئ) وتقسيم <strong>مرحلة المباراة</strong> على تحليل مباشر
-          لوضعية الرقعة وردّ الخصم الأفضل.
+          {isAr ? (
+            <>
+              <strong>توضيح منهجية التصنيف:</strong> يعتمد تصنيف جودة النقلات (خطأ طفيف، خطأ، خطأ فادح) على مقدار تغيّر فرص الفوز وفق تحليل المحرك، بينما يعتمد تحديد{' '}
+              <strong>نوع الخطأ التكتيكي أو الموضعي</strong> (قطعة معلقة، شوكة، ربط، هيكل
+              بيادق، تبسيط خاطئ) وتقسيم <strong>مرحلة المباراة</strong> على تحليل مباشر
+              لوضعية الرقعة وردّ الخصم الأفضل.
+            </>
+          ) : (
+            <>
+              <strong>Classification Methodology:</strong> Move quality labels (Inaccuracy, Mistake, Blunder) are computed from engine Win% drops, while{' '}
+              <strong>tactical/positional categories</strong> (hanging piece, fork, pin, pawn structure, bad simplification) and{' '}
+              <strong>game phase</strong> splits are derived heuristically from the board position and opponent&apos;s best reply.
+            </>
+          )}
         </div>
       </div>
 
       {/* Top 5 Recurring Mistake Patterns with Clickable Real Examples */}
       <div className="p-4 rounded-lg border border-[var(--cm-border)] bg-[var(--cm-surface)] space-y-4">
-        <div className="flex items-center justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 className="text-base font-bold">
-            أكثر 5 أنماط أخطاء متكررة في مبارياتك (مع أمثلة فعلية قابلة للفتح)
+            {isAr
+              ? 'أكثر 5 أنماط أخطاء متكررة في مبارياتك (مع أمثلة فعلية قابلة للفتح)'
+              : 'Top 5 Recurring Mistake Patterns (with Clickable Real Examples)'}
           </h3>
           <span className="text-xs text-[var(--cm-text-muted)]">
-            مرتبة حسب التكرار في الأخطاء المتوسطة والفادحة
+            {isAr
+              ? 'مرتبة حسب التكرار في الأخطاء المتوسطة والفادحة'
+              : 'Sorted by frequency across Mistakes and Blunders'}
           </span>
         </div>
 
         {analytics.top5Patterns.length === 0 ? (
           <div className="p-6 text-center text-xs text-[var(--cm-text-muted)]">
-            لا توجد أخطاء متكررة كافية في العينة الحالية.
+            {isAr
+              ? 'لا توجد أخطاء متكررة كافية في العينة الحالية.'
+              : 'Not enough recurring mistakes in the current sample.'}
           </div>
         ) : (
           <div className="space-y-3">
-            {analytics.top5Patterns.map((pat, idx) => (
-              <div
-                key={pat.id}
-                className="p-3.5 rounded-md border border-[var(--cm-border)] bg-[var(--cm-surface-alt)]/70 space-y-2.5"
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="font-bold text-sm">
-                    <span className="font-mono text-[var(--cm-text-muted)]">
-                      0{idx + 1}.
-                    </span>{' '}
-                    {pat.titleAr}
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onOpenGamesDrawer(`مباريات النمط: ${pat.titleAr}`, pat.gameIds)
-                    }
-                    className="text-xs font-mono font-bold text-[#B91C1C] dark:text-[#F87171] hover:underline inline-flex items-center gap-1 tabular-nums"
-                  >
-                    <span>تكرر {pat.count} مرة في {pat.gameIds.length} مباريات</span>
-                    <ArrowUpRight className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-
-                {/* Clickable Real Examples */}
-                <div className="flex flex-wrap items-center gap-2 pt-1">
-                  <span className="text-xs text-[var(--cm-text-muted)]">
-                    أمثلة فعلية من مبارياتك:
-                  </span>
-                  {pat.examples.map((ex, i) => (
+            {analytics.top5Patterns.map((pat, idx) => {
+              const patTitle = isAr ? pat.titleAr : pat.titleEn;
+              return (
+                <div
+                  key={pat.id}
+                  className="p-3.5 rounded-md border border-[var(--cm-border)] bg-[var(--cm-surface-alt)]/70 space-y-2.5"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="font-bold text-sm">
+                      <span className="font-mono text-[var(--cm-text-muted)]">
+                        0{idx + 1}.
+                      </span>{' '}
+                      {patTitle}
+                    </div>
                     <button
-                      key={`${ex.gameId}_${ex.ply}_${i}`}
                       type="button"
-                      onClick={() => onOpenGameAtPly(ex.gameId, ex.ply)}
-                      className="cm-press px-2.5 py-1 text-xs rounded border border-[var(--cm-border-strong)] bg-[var(--cm-surface)] hover:border-[var(--cm-accent)] inline-flex items-center gap-1.5"
+                      onClick={() =>
+                        onOpenGamesDrawer(
+                          isAr ? `مباريات النمط: ${patTitle}` : `Pattern Games: ${patTitle}`,
+                          pat.gameIds
+                        )
+                      }
+                      className="text-xs font-mono font-bold text-[#B91C1C] dark:text-[#F87171] hover:underline inline-flex items-center gap-1 tabular-nums"
                     >
-                      <span>ضد {ex.opponentName}</span>
-                      <span dir="ltr" className="font-mono font-bold text-[#B91C1C] dark:text-[#F87171]">
-                        ({ex.moveNumber}. {ex.san})
+                      <span>
+                        {isAr
+                          ? `تكرر ${formatTimesCount(pat.count, 'ar')} في ${formatGamesCount(pat.gameIds.length, 'ar')}`
+                          : `Repeated ${formatTimesCount(pat.count, 'en')} across ${formatGamesCount(pat.gameIds.length, 'en')}`}
                       </span>
-                      <span className="text-[11px] text-[var(--cm-text)] font-bold font-mono" dir="ltr">
-                        [الأفضل: {ex.bestMoveSan}]
-                      </span>
+                      <ArrowUpRight className="w-3.5 h-3.5" />
                     </button>
-                  ))}
+                  </div>
+
+                  {/* Clickable Real Examples */}
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    <span className="text-xs text-[var(--cm-text-muted)]">
+                      {isAr ? 'أمثلة فعلية من مبارياتك:' : 'Real examples from your games:'}
+                    </span>
+                    {pat.examples.map((ex, i) => (
+                      <button
+                        key={`${ex.gameId}_${ex.ply}_${i}`}
+                        type="button"
+                        onClick={() => onOpenGameAtPly(ex.gameId, ex.ply)}
+                        className="cm-press px-2.5 py-1 text-xs rounded border border-[var(--cm-border-strong)] bg-[var(--cm-surface)] hover:border-[var(--cm-accent)] inline-flex items-center gap-1.5"
+                      >
+                        <span>
+                          {isAr ? `ضد ${ex.opponentName}` : `vs ${ex.opponentName}`}
+                        </span>
+                        <span dir="ltr" className="font-mono font-bold text-[#B91C1C] dark:text-[#F87171]">
+                          ({ex.moveNumber}. {ex.san})
+                        </span>
+                        <span className="text-[11px] text-[var(--cm-text)] font-bold">
+                          [{isAr ? 'الأفضل:' : 'Best:'}{' '}
+                          <span dir="ltr" className="font-mono">
+                            {ex.bestMoveSan}
+                          </span>
+                          ]
+                        </span>
+                      </button>
+                    ))}
+                  </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </div>
@@ -890,43 +1007,91 @@ export const MistakesAnalyticsView: React.FC<MistakesAnalyticsProps> = ({
       {/* Distribution Charts Grid */}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
         <DistributionCard
-          title="توزيع الأخطاء حسب المرحلة"
-          subtitle="الافتتاح مقابل وسط اللعب والنهاية"
+          title={isAr ? 'توزيع الأخطاء حسب المرحلة' : 'Errors by Game Phase'}
+          subtitle={
+            isAr
+              ? 'الافتتاح مقابل وسط اللعب والنهاية'
+              : 'Opening vs. Middlegame and Endgame'
+          }
           buckets={analytics.byPhase}
+          language={language}
           onSelectBucket={(b) =>
-            onOpenGamesDrawer(`أخطاء مرحلة ${b.labelAr}`, b.gameIds)
+            onOpenGamesDrawer(
+              isAr ? `أخطاء مرحلة ${b.labelAr}` : `${b.labelEn} Phase Errors`,
+              b.gameIds
+            )
           }
         />
         <DistributionCard
-          title="توزيع الأخطاء حسب النوع (تقديري)"
-          subtitle="تكتيكية مقابل موضعية وتبسيط خاطئ"
+          title={
+            isAr
+              ? 'توزيع الأخطاء حسب النوع (تقديري)'
+              : 'Errors by Category (Heuristic)'
+          }
+          subtitle={
+            isAr
+              ? 'تكتيكية مقابل موضعية وتبسيط خاطئ'
+              : 'Tactical vs. Positional and Bad Simplifications'
+          }
           buckets={analytics.byCategory}
+          language={language}
           onSelectBucket={(b) =>
-            onOpenGamesDrawer(`أخطاء من نوع: ${b.labelAr}`, b.gameIds)
+            onOpenGamesDrawer(
+              isAr ? `أخطاء من نوع: ${b.labelAr}` : `Error Type: ${b.labelEn}`,
+              b.gameIds
+            )
           }
         />
         <DistributionCard
-          title="حالة الموقف قبل وقوع الخطأ"
-          subtitle="هل تخطئ أكثر في المواقف المتعادلة أم الفائزة؟"
+          title={
+            isAr
+              ? 'حالة الموقف قبل وقوع الخطأ'
+              : 'Position State Before Error'
+          }
+          subtitle={
+            isAr
+              ? 'هل تخطئ أكثر في المواقف المتعادلة أم الفائزة؟'
+              : 'Do you err more in equal, winning, or losing positions?'
+          }
           buckets={analytics.byPositionState}
+          language={language}
           onSelectBucket={(b) =>
-            onOpenGamesDrawer(`أخطاء في ${b.labelAr}`, b.gameIds)
+            onOpenGamesDrawer(
+              isAr ? `أخطاء في ${b.labelAr}` : `Errors in ${b.labelEn}`,
+              b.gameIds
+            )
           }
         />
         <DistributionCard
-          title="الأخطاء حسب القطعة المتورطة"
-          subtitle="أي قطعة ترتكب بها أكبر عدد من الأخطاء؟"
+          title={isAr ? 'الأخطاء حسب القطعة المتورطة' : 'Errors by Piece Involved'}
+          subtitle={
+            isAr
+              ? 'أي قطعة ترتكب بها أكبر عدد من الأخطاء؟'
+              : 'Which piece causes the most mistakes?'
+          }
           buckets={analytics.byPiece}
+          language={language}
           onSelectBucket={(b) =>
-            onOpenGamesDrawer(`أخطاء القطعة: ${b.labelAr}`, b.gameIds)
+            onOpenGamesDrawer(
+              isAr ? `أخطاء القطعة: ${b.labelAr}` : `Piece Errors: ${b.labelEn}`,
+              b.gameIds
+            )
           }
         />
         <DistributionCard
-          title="الأخطاء حسب نوع الحركة"
-          subtitle="نقلات هادئة مقابل أسر أو كش"
+          title={isAr ? 'الأخطاء حسب نوع الحركة' : 'Errors by Move Kind'}
+          subtitle={
+            isAr
+              ? 'نقلات هادئة مقابل أسر أو كش'
+              : 'Quiet moves vs. captures or checks'
+          }
           buckets={analytics.byMoveKind}
+          language={language}
           onSelectBucket={(b) =>
-            onOpenGamesDrawer(`أخطاء نوع الحركة: ${b.labelAr}`, b.gameIds)
+            onOpenGamesDrawer(
+              isAr ? `أخطاء نوع الحركة: ${b.labelAr}` : `Move Kind Errors: ${b.labelEn}`,
+              b.gameIds
+            )
           }
         />
       </div>
@@ -936,21 +1101,25 @@ export const MistakesAnalyticsView: React.FC<MistakesAnalyticsProps> = ({
 
 export const TacticsAndStrategyView: React.FC<CommonAnalyticsProps> = ({
   analytics,
+  language = 'ar',
   onOpenGamesDrawer,
 }) => {
+  const isAr = language === 'ar';
   return (
     <div className="space-y-6">
       {/* Section 4.2: Tactics Summary */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
         <div className="p-4 rounded-lg border border-[var(--cm-border)] bg-[var(--cm-surface)]">
           <div className="text-xs text-[var(--cm-text-muted)]">
-            التكتيكات المنفّذة بنجاح
+            {isAr ? 'التكتيكات المنفّذة بنجاح' : 'Tactics Executed Successfully'}
           </div>
           <button
             type="button"
             onClick={() =>
               onOpenGamesDrawer(
-                'مباريات التكتيكات المنفّذة بنجاح',
+                isAr
+                  ? 'مباريات التكتيكات المنفّذة بنجاح'
+                  : 'Games with Executed Tactics',
                 analytics.executedTacticsGameIds
               )
             }
@@ -960,19 +1129,25 @@ export const TacticsAndStrategyView: React.FC<CommonAnalyticsProps> = ({
             <ArrowUpRight className="w-4 h-4" />
           </button>
           <p className="text-[11px] text-[var(--cm-text-muted)] mt-1">
-            ضربات حادة وأسر/كش دقيق في مواقف غير محسومة.
+            {isAr
+              ? 'ضربات حادة وأسر/كش دقيق في مواقف غير محسومة.'
+              : 'Sharp strikes and accurate captures/checks in contested positions.'}
           </p>
         </div>
 
         <div className="p-4 rounded-lg border border-[var(--cm-border)] bg-[var(--cm-surface)]">
           <div className="text-xs text-[var(--cm-text-muted)]">
-            التكتيكات الفائتة أو التي وقعتَ فيها
+            {isAr
+              ? 'التكتيكات الفائتة أو التي وقعتَ فيها'
+              : 'Missed or Allowed Tactics'}
           </div>
           <button
             type="button"
             onClick={() =>
               onOpenGamesDrawer(
-                'مباريات الأخطاء التكتيكية الفائتة',
+                isAr
+                  ? 'مباريات الأخطاء التكتيكية الفائتة'
+                  : 'Games with Missed Tactics',
                 analytics.missedTacticsGameIds
               )
             }
@@ -982,19 +1157,23 @@ export const TacticsAndStrategyView: React.FC<CommonAnalyticsProps> = ({
             <ArrowUpRight className="w-4 h-4" />
           </button>
           <p className="text-[11px] text-[var(--cm-text-muted)] mt-1">
-            فرص تكتيكية ضائعة أو قطع معلقة وشوكات.
+            {isAr
+              ? 'فرص تكتيكية ضائعة أو قطع معلقة وشوكات.'
+              : 'Missed tactical chances, hanging pieces, and forks.'}
           </p>
         </div>
 
         <div className="p-4 rounded-lg border border-[var(--cm-border)] bg-[var(--cm-surface)]">
           <div className="text-xs text-[var(--cm-text-muted)]">
-            نسبة الاكتشاف التكتيكي
+            {isAr ? 'نسبة الاكتشاف التكتيكي' : 'Tactical Discovery Rate'}
           </div>
           <div className="mt-1 text-2xl font-mono font-bold text-[var(--cm-text)] tabular-nums">
             {analytics.tacticsDiscoveryRate}%
           </div>
           <p className="text-[11px] text-[var(--cm-text-muted)] mt-1">
-            نسبة التكتيكات المكتشفة من إجمالي المواقف التكتيكية.
+            {isAr
+              ? 'نسبة التكتيكات المكتشفة من إجمالي المواقف التكتيكية.'
+              : 'Share of tactical opportunities spotted out of all tactical moments.'}
           </p>
         </div>
       </div>
@@ -1004,23 +1183,36 @@ export const TacticsAndStrategyView: React.FC<CommonAnalyticsProps> = ({
         <div className="p-4 rounded-lg border border-[var(--cm-border)] bg-[var(--cm-surface)] space-y-3">
           <h3 className="text-sm font-bold flex items-center gap-2">
             <Compass className="w-4 h-4 text-[var(--cm-accent)]" />
-            <span>الاستراتيجية: متوسط الدقة حسب المرحلة</span>
+            <span>
+              {isAr
+                ? 'الاستراتيجية: متوسط الدقة حسب المرحلة'
+                : 'Strategy: Average Accuracy by Phase'}
+            </span>
           </h3>
           <div className="grid grid-cols-3 gap-3 text-center pt-1">
             {(['opening', 'middlegame', 'endgame'] as const).map((ph) => {
               const item = analytics.phaseAccuracy[ph];
               const label =
                 ph === 'opening'
-                  ? 'الافتتاح'
+                  ? isAr
+                    ? 'الافتتاح'
+                    : 'Opening'
                   : ph === 'middlegame'
-                  ? 'وسط اللعب'
-                  : 'النهاية';
+                  ? isAr
+                    ? 'وسط اللعب'
+                    : 'Middlegame'
+                  : isAr
+                  ? 'النهاية'
+                  : 'Endgame';
               return (
                 <button
                   key={ph}
                   type="button"
                   onClick={() =>
-                    onOpenGamesDrawer(`مباريات مرحلة ${label}`, item.gameIds)
+                    onOpenGamesDrawer(
+                      isAr ? `مباريات مرحلة ${label}` : `${label} Phase Games`,
+                      item.gameIds
+                    )
                   }
                   className="cm-press p-3 rounded bg-[var(--cm-surface-alt)]/70 hover:bg-[var(--cm-surface-hover)]"
                 >
@@ -1031,7 +1223,7 @@ export const TacticsAndStrategyView: React.FC<CommonAnalyticsProps> = ({
                     {item.avg}%
                   </div>
                   <div className="text-[11px] font-mono text-[var(--cm-text-muted)]">
-                    {item.movesCount} نقلة
+                    {formatMovesCount(item.movesCount, language)}
                   </div>
                 </button>
               );
@@ -1041,9 +1233,11 @@ export const TacticsAndStrategyView: React.FC<CommonAnalyticsProps> = ({
           <div className="pt-2 border-t border-[var(--cm-border)] grid grid-cols-2 gap-3 text-xs">
             <div className="p-3 rounded bg-[var(--cm-surface-alt)]/60">
               <div className="text-[var(--cm-text-muted)]">
-                معدل تحويل الأفضلية (+2.0) لفوز
+                {isAr
+                  ? 'معدل تحويل الأفضلية (+2.0) لفوز'
+                  : 'Advantage Conversion Rate (+2.0)'}
               </div>
-              <div className="mt-1 flex items-baseline justify-between">
+              <div className="mt-1 flex flex-wrap items-baseline justify-between gap-1">
                 <span className="text-lg font-mono font-bold text-[var(--cm-text)] tabular-nums">
                   {analytics.conversionRatePct}%
                 </span>
@@ -1051,27 +1245,31 @@ export const TacticsAndStrategyView: React.FC<CommonAnalyticsProps> = ({
                   type="button"
                   onClick={() =>
                     onOpenGamesDrawer(
-                      'مباريات وصلت إلى +2.0 ولم تفز بها',
+                      isAr
+                        ? 'مباريات وصلت إلى +2.0 ولم تفز بها'
+                        : 'Games Reaching +2.0 Without Winning',
                       analytics.failedPlus2GameIds
                     )
                   }
                   className="cm-press font-mono text-[#B91C1C] dark:text-[#F87171] hover:underline font-semibold"
                 >
-                  أضعتَ {analytics.failedPlus2Count} من {analytics.reachedPlus2Count} مباراة
+                  {isAr
+                    ? `أضعتَ ${analytics.failedPlus2Count} من ${formatGamesCount(analytics.reachedPlus2Count, 'ar')}`
+                    : `Dropped ${analytics.failedPlus2Count} of ${formatGamesCount(analytics.reachedPlus2Count, 'en')}`}
                 </button>
               </div>
             </div>
 
             <div className="p-3 rounded bg-[var(--cm-surface-alt)]/60">
               <div className="text-[var(--cm-text-muted)]">
-                النهايات التي خسرتها
+                {isAr ? 'النهايات التي خسرتها' : 'Endgames Lost'}
               </div>
-              <div className="mt-1 flex items-baseline justify-between">
+              <div className="mt-1 flex flex-wrap items-baseline justify-between gap-1">
                 <button
                   type="button"
                   onClick={() =>
                     onOpenGamesDrawer(
-                      'النهايات التي خسرتها',
+                      isAr ? 'النهايات التي خسرتها' : 'Lost Endgames',
                       analytics.lostEndgameGameIds
                     )
                   }
@@ -1080,7 +1278,7 @@ export const TacticsAndStrategyView: React.FC<CommonAnalyticsProps> = ({
                   {analytics.lostEndgamesCount} / {analytics.endgameGamesCount}
                 </button>
                 <span className="text-[11px] text-[var(--cm-text-muted)]">
-                  مباراة وصلت للنهاية
+                  {isAr ? 'مباراة وصلت للنهاية' : 'reached endgame'}
                 </span>
               </div>
             </div>
@@ -1088,11 +1286,23 @@ export const TacticsAndStrategyView: React.FC<CommonAnalyticsProps> = ({
         </div>
 
         <DistributionCard
-          title="أضعف الأنماط التكتيكية (تقديري)"
-          subtitle="المواضيع التكتيكية الأكثر تسبباً في خسارة Win%"
+          title={
+            isAr
+              ? 'أضعف الأنماط التكتيكية (تقديري)'
+              : 'Weakest Tactical Motifs (Heuristic)'
+          }
+          subtitle={
+            isAr
+              ? 'المواضيع التكتيكية الأكثر تسبباً في خسارة فرص الفوز'
+              : 'Tactical themes causing the largest Win% drops'
+          }
           buckets={analytics.weakestTacticalThemes}
+          language={language}
           onSelectBucket={(b) =>
-            onOpenGamesDrawer(`نمط تكتيكي ضعيف: ${b.labelAr}`, b.gameIds)
+            onOpenGamesDrawer(
+              isAr ? `نمط تكتيكي ضعيف: ${b.labelAr}` : `Weak Tactical Motif: ${b.labelEn}`,
+              b.gameIds
+            )
           }
         />
       </div>
@@ -1102,8 +1312,10 @@ export const TacticsAndStrategyView: React.FC<CommonAnalyticsProps> = ({
 
 export const TimeAndPsychologyView: React.FC<CommonAnalyticsProps> = ({
   analytics,
+  language = 'ar',
   onOpenGamesDrawer,
 }) => {
+  const isAr = language === 'ar';
   const [selectedTimelineSpeed, setSelectedTimelineSpeed] = useState<GameSpeed>(() => {
     for (const sp of ['blitz', 'rapid', 'bullet', 'classical'] as GameSpeed[]) {
       if (analytics.timelineBySpeed[sp].length > 0) return sp;
@@ -1119,58 +1331,80 @@ export const TimeAndPsychologyView: React.FC<CommonAnalyticsProps> = ({
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
         <div className="p-4 rounded-lg border border-[var(--cm-border)] bg-[var(--cm-surface)]">
           <div className="text-xs text-[var(--cm-text-muted)]">
-            الأخطاء السريعة المتسرعة (أقل من 3 ثوانٍ)
+            {isAr
+              ? 'الأخطاء السريعة المتسرعة (أقل من 3 ثوانٍ)'
+              : 'Fast Impulsive Errors (< 3s)'}
           </div>
           <button
             type="button"
             onClick={() =>
               onOpenGamesDrawer(
-                'مباريات الأخطاء السريعة المتسرعة (< 3 ثوانٍ)',
+                isAr
+                  ? 'مباريات الأخطاء السريعة المتسرعة (< 3 ثوانٍ)'
+                  : 'Games with Fast Impulsive Errors (< 3s)',
                 analytics.fastErrorGameIds
               )
             }
             className="cm-press mt-1 text-2xl font-mono font-bold text-[#C2410C] dark:text-[#FB923C] hover:underline inline-flex items-center gap-1 tabular-nums"
           >
-            <span>{analytics.fastErrorsCount} خطأ</span>
+            <span>{formatMistakesCount(analytics.fastErrorsCount, language)}</span>
             <ArrowUpRight className="w-4 h-4" />
           </button>
           <p className="text-[11px] text-[var(--cm-text-muted)] mt-1">
-            أخطاء ارتُكبت بسرعة دون وجود ضغط وقت على الساعة.
+            {isAr
+              ? 'أخطاء ارتُكبت بسرعة دون وجود ضغط وقت على الساعة.'
+              : 'Mistakes played impulsively with plenty of time left on the clock.'}
           </p>
         </div>
 
         <div className="p-4 rounded-lg border border-[var(--cm-border)] bg-[var(--cm-surface)]">
           <div className="text-xs text-[var(--cm-text-muted)]">
-            أخطاء تحت ضغط الوقت (Time Trouble)
+            {isAr ? 'أخطاء تحت ضغط الوقت' : 'Time Trouble Errors'}
           </div>
           <button
             type="button"
             onClick={() =>
               onOpenGamesDrawer(
-                'مباريات أخطاء ضغط الوقت',
+                isAr ? 'مباريات أخطاء ضغط الوقت' : 'Games with Time Trouble Errors',
                 analytics.timeTroubleGameIds
               )
             }
             className="cm-press mt-1 text-2xl font-mono font-bold text-[#B91C1C] dark:text-[#F87171] hover:underline inline-flex items-center gap-1 tabular-nums"
           >
-            <span>{analytics.timeTroubleErrorsCount} خطأ</span>
+            <span>{formatMistakesCount(analytics.timeTroubleErrorsCount, language)}</span>
             <ArrowUpRight className="w-4 h-4" />
           </button>
           <p className="text-[11px] text-[var(--cm-text-muted)] mt-1">
-            أخطاء وقعت عندما انخفضت ساعتك للثلث الأخير الحرج.
+            {isAr
+              ? 'أخطاء وقعت عندما انخفضت ساعتك للثلث الأخير الحرج.'
+              : 'Errors made when your clock dropped into the critical low-time zone.'}
           </p>
         </div>
 
         <div className="p-4 rounded-lg border border-[var(--cm-border)] bg-[var(--cm-surface)]">
           <div className="text-xs text-[var(--cm-text-muted)]">
-            متوسط استهلاك الوقت لكل نقلة حسب المرحلة
+            {isAr
+              ? 'متوسط استهلاك الوقت لكل نقلة حسب المرحلة'
+              : 'Avg Time per Move by Phase'}
           </div>
           <div className="mt-2 flex items-center justify-between text-xs tabular-nums">
-            <span>الافتتاح: <strong className="font-mono">{analytics.avgTimePerMoveByPhase.opening}</strong>ث</span>
+            <span>
+              {isAr ? 'الافتتاح:' : 'Opening:'}{' '}
+              <strong className="font-mono">{analytics.avgTimePerMoveByPhase.opening}</strong>
+              {isAr ? 'ث' : 's'}
+            </span>
             <span>·</span>
-            <span>الوسط: <strong className="font-mono">{analytics.avgTimePerMoveByPhase.middlegame}</strong>ث</span>
+            <span>
+              {isAr ? 'الوسط:' : 'Mid:'}{' '}
+              <strong className="font-mono">{analytics.avgTimePerMoveByPhase.middlegame}</strong>
+              {isAr ? 'ث' : 's'}
+            </span>
             <span>·</span>
-            <span>النهاية: <strong className="font-mono">{analytics.avgTimePerMoveByPhase.endgame}</strong>ث</span>
+            <span>
+              {isAr ? 'النهاية:' : 'End:'}{' '}
+              <strong className="font-mono">{analytics.avgTimePerMoveByPhase.endgame}</strong>
+              {isAr ? 'ث' : 's'}
+            </span>
           </div>
         </div>
       </div>
@@ -1180,30 +1414,36 @@ export const TimeAndPsychologyView: React.FC<CommonAnalyticsProps> = ({
         <div className="p-4 rounded-lg border border-[var(--cm-border)] bg-[var(--cm-surface)] space-y-3">
           <h3 className="text-sm font-bold flex items-center gap-2">
             <ShieldAlert className="w-4 h-4 text-[#B91C1C] dark:text-[#F87171]" />
-            <span>الـ Tilt والنفسية: الأداء بعد الخسارة وسلاسل الخسائر</span>
+            <span>
+              {isAr
+                ? 'التأثر بالخسارة والنفسية: الأداء بعد الخسارة وسلاسل الخسائر'
+                : 'Tilt & Psychology: Performance After Losses & Streaks'}
+            </span>
           </h3>
           <div className="overflow-x-auto">
-            <table className="w-full text-right text-xs border-collapse tabular-nums">
+            <table className="w-full text-start text-xs border-collapse tabular-nums">
               <thead className="bg-[var(--cm-surface-alt)] text-[var(--cm-text-muted)]">
                 <tr>
-                  <th className="py-2 px-3">الحالة النفسية</th>
-                  <th className="py-2 px-3">المباريات</th>
-                  <th className="py-2 px-3">نسبة الفوز</th>
-                  <th className="py-2 px-3">متوسط الدقة</th>
-                  <th className="py-2 px-3">فادحة/مباراة</th>
+                  <th className="py-2 px-3">{isAr ? 'الحالة النفسية' : 'Mental State'}</th>
+                  <th className="py-2 px-3">{isAr ? 'المباريات' : 'Games'}</th>
+                  <th className="py-2 px-3">{isAr ? 'نسبة الفوز' : 'Win%'}</th>
+                  <th className="py-2 px-3">{isAr ? 'متوسط الدقة' : 'Avg Acc'}</th>
+                  <th className="py-2 px-3">{isAr ? 'فادحة/مباراة' : 'Blunders/G'}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[var(--cm-border)] font-mono">
                 <tr>
                   <td className="py-2 px-3 font-sans font-semibold">
-                    الأداء الطبيعي (بعد فوز أو تعادل)
+                    {isAr
+                      ? 'الأداء الطبيعي (بعد فوز أو تعادل)'
+                      : 'Baseline (After Win or Draw)'}
                   </td>
                   <td className="py-2 px-3">
                     <button
                       type="button"
                       onClick={() =>
                         onOpenGamesDrawer(
-                          'مباريات الأداء الطبيعي',
+                          isAr ? 'مباريات الأداء الطبيعي' : 'Baseline Performance Games',
                           analytics.normalPerformance.gameIds
                         )
                       }
@@ -1222,14 +1462,14 @@ export const TimeAndPsychologyView: React.FC<CommonAnalyticsProps> = ({
                 </tr>
                 <tr>
                   <td className="py-2 px-3 font-sans font-semibold">
-                    بعد خسارة واحدة مباشرة
+                    {isAr ? 'بعد خسارة واحدة مباشرة' : 'Immediately After 1 Loss'}
                   </td>
                   <td className="py-2 px-3">
                     <button
                       type="button"
                       onClick={() =>
                         onOpenGamesDrawer(
-                          'مباريات بعد خسارة واحدة',
+                          isAr ? 'مباريات بعد خسارة واحدة' : 'Games After 1 Loss',
                           analytics.afterOneLossPerformance.gameIds
                         )
                       }
@@ -1250,14 +1490,18 @@ export const TimeAndPsychologyView: React.FC<CommonAnalyticsProps> = ({
                 </tr>
                 <tr>
                   <td className="py-2 px-3 font-sans font-semibold text-[#B91C1C] dark:text-[#F87171]">
-                    بعد سلسلة خسائر (≥ خسارتين متتاليتين)
+                    {isAr
+                      ? 'بعد سلسلة خسائر (≥ خسارتين متتاليتين)'
+                      : 'After Losing Streak (≥ 2 Losses in a Row)'}
                   </td>
                   <td className="py-2 px-3">
                     <button
                       type="button"
                       onClick={() =>
                         onOpenGamesDrawer(
-                          'مباريات بعد سلسلة خسائر (Tilt)',
+                          isAr
+                            ? 'مباريات بعد سلسلة خسائر'
+                            : 'Games After Losing Streak (Tilt)',
                           analytics.afterStreakLossPerformance.gameIds
                         )
                       }
@@ -1284,44 +1528,50 @@ export const TimeAndPsychologyView: React.FC<CommonAnalyticsProps> = ({
         <div className="p-4 rounded-lg border border-[var(--cm-border)] bg-[var(--cm-surface)] space-y-3">
           <h3 className="text-sm font-bold flex items-center gap-2">
             <Clock className="w-4 h-4 text-[var(--cm-accent)]" />
-            <span>الأداء حسب وقت اليوم</span>
+            <span>{isAr ? 'الأداء حسب وقت اليوم' : 'Performance by Time of Day'}</span>
           </h3>
           <div className="overflow-x-auto">
-            <table className="w-full text-right text-xs border-collapse tabular-nums">
+            <table className="w-full text-start text-xs border-collapse tabular-nums">
               <thead className="bg-[var(--cm-surface-alt)] text-[var(--cm-text-muted)]">
                 <tr>
-                  <th className="py-2 px-3">الفترة</th>
-                  <th className="py-2 px-3">المباريات</th>
-                  <th className="py-2 px-3">نسبة الفوز</th>
-                  <th className="py-2 px-3">متوسط الدقة</th>
-                  <th className="py-2 px-3">فادحة/مباراة</th>
+                  <th className="py-2 px-3">{isAr ? 'الفترة' : 'Period'}</th>
+                  <th className="py-2 px-3">{isAr ? 'المباريات' : 'Games'}</th>
+                  <th className="py-2 px-3">{isAr ? 'نسبة الفوز' : 'Win%'}</th>
+                  <th className="py-2 px-3">{isAr ? 'متوسط الدقة' : 'Avg Acc'}</th>
+                  <th className="py-2 px-3">{isAr ? 'فادحة/مباراة' : 'Blunders/G'}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[var(--cm-border)] font-mono">
-                {analytics.byTimeOfDay.map((tod) => (
-                  <tr key={tod.periodKey}>
-                    <td className="py-2 px-3 font-sans">
-                      <span className="font-semibold">{tod.labelAr}</span>{' '}
-                      <span className="text-[11px] text-[var(--cm-text-muted)] font-mono" dir="ltr">
-                        ({tod.hoursLabel})
-                      </span>
-                    </td>
-                    <td className="py-2 px-3">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          onOpenGamesDrawer(`مباريات فترة ${tod.labelAr}`, tod.gameIds)
-                        }
-                        className="text-[var(--cm-text)] font-bold hover:underline"
-                      >
-                        {tod.gamesCount}
-                      </button>
-                    </td>
-                    <td className="py-2 px-3">{tod.winPct}%</td>
-                    <td className="py-2 px-3">{tod.avgAccuracy}%</td>
-                    <td className="py-2 px-3">{tod.blundersPerGame}</td>
-                  </tr>
-                ))}
+                {analytics.byTimeOfDay.map((tod) => {
+                  const periodLabel = isAr ? tod.labelAr : tod.labelEn;
+                  return (
+                    <tr key={tod.periodKey}>
+                      <td className="py-2 px-3 font-sans">
+                        <span className="font-semibold">{periodLabel}</span>{' '}
+                        <span className="text-[11px] text-[var(--cm-text-muted)] font-mono" dir="ltr">
+                          ({tod.hoursLabel})
+                        </span>
+                      </td>
+                      <td className="py-2 px-3">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onOpenGamesDrawer(
+                              isAr ? `مباريات فترة ${periodLabel}` : `${periodLabel} Games`,
+                              tod.gameIds
+                            )
+                          }
+                          className="text-[var(--cm-text)] font-bold hover:underline"
+                        >
+                          {tod.gamesCount}
+                        </button>
+                      </td>
+                      <td className="py-2 px-3">{tod.winPct}%</td>
+                      <td className="py-2 px-3">{tod.avgAccuracy}%</td>
+                      <td className="py-2 px-3">{tod.blundersPerGame}</td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -1334,10 +1584,16 @@ export const TimeAndPsychologyView: React.FC<CommonAnalyticsProps> = ({
           <div>
             <h3 className="text-sm font-bold flex items-center gap-2">
               <TrendingUp className="w-4 h-4 text-[var(--cm-accent)]" />
-              <span>الاتجاه الزمني: تطور التقييم والدقة عبر الزمن (مفصول بين Lichess و Chess.com)</span>
+              <span>
+                {isAr
+                  ? 'الاتجاه الزمني: تطور التقييم والدقة عبر الزمن (مفصول بين Lichess و Chess.com)'
+                  : 'Timeline: Rating & Accuracy Evolution (Lichess vs. Chess.com)'}
+              </span>
             </h3>
             <p className="text-xs text-[var(--cm-text-muted)] mt-0.5">
-              يتم فصل منحنى تقييم Lichess عن منحنى تقييم Chess.com لاختلاف مقياس التقييم بين المنصتين.
+              {isAr
+                ? 'يتم فصل منحنى تقييم Lichess عن منحنى تقييم Chess.com لاختلاف مقياس التقييم بين المنصتين.'
+                : 'Lichess and Chess.com rating curves are shown separately due to different rating scales.'}
             </p>
           </div>
 
@@ -1356,7 +1612,7 @@ export const TimeAndPsychologyView: React.FC<CommonAnalyticsProps> = ({
                         : 'text-[var(--cm-text-muted)] hover:text-[var(--cm-text)]'
                     }`}
                   >
-                    <span className="uppercase font-mono">{sp}</span> ({count})
+                    <span className="font-mono">{formatTimeClassLabel(sp, language)}</span> ({count})
                   </button>
                 );
               }
@@ -1366,7 +1622,9 @@ export const TimeAndPsychologyView: React.FC<CommonAnalyticsProps> = ({
 
         {timelinePoints.length === 0 ? (
           <div className="p-6 text-center text-xs text-[var(--cm-text-muted)]">
-            لا توجد مباريات محللة في فئة {selectedTimelineSpeed.toUpperCase()} حتى الآن.
+            {isAr
+              ? `لا توجد مباريات محللة في فئة ${formatTimeClassLabel(selectedTimelineSpeed, 'ar')} حتى الآن.`
+              : `No analyzed ${formatTimeClassLabel(selectedTimelineSpeed, 'en')} games yet.`}
           </div>
         ) : (
           <div className="space-y-4">
@@ -1374,14 +1632,18 @@ export const TimeAndPsychologyView: React.FC<CommonAnalyticsProps> = ({
               [
                 {
                   platform: 'lichess' as const,
-                  label: 'سلسلة تقييم ودقة Lichess',
+                  label: isAr
+                    ? 'سلسلة تقييم ودقة Lichess'
+                    : 'Lichess Rating & Accuracy Series',
                   badgeClass:
                     'bg-[var(--cm-accent-soft)] text-[var(--cm-text)] border-[var(--cm-border-strong)]',
                   points: timelinePoints.filter((p) => p.platform === 'lichess'),
                 },
                 {
                   platform: 'chess.com' as const,
-                  label: 'سلسلة تقييم ودقة Chess.com',
+                  label: isAr
+                    ? 'سلسلة تقييم ودقة Chess.com'
+                    : 'Chess.com Rating & Accuracy Series',
                   badgeClass:
                     'bg-[var(--cm-surface-alt)] text-[var(--cm-text)] border-[var(--cm-border-strong)]',
                   points: timelinePoints.filter((p) => p.platform === 'chess.com'),
@@ -1395,10 +1657,11 @@ export const TimeAndPsychologyView: React.FC<CommonAnalyticsProps> = ({
                     <span
                       className={`px-2.5 py-0.5 rounded-md text-xs font-bold border ${series.badgeClass}`}
                     >
-                      {series.label} ({series.points.length} مباراة)
+                      {series.label} ({formatGamesCount(series.points.length, language)})
                     </span>
                     <span className="text-[11px] font-mono text-[var(--cm-text-muted)]">
-                      آخر تقييم: {series.points[series.points.length - 1]?.rating}
+                      {isAr ? 'آخر تقييم:' : 'Latest Rating:'}{' '}
+                      {series.points[series.points.length - 1]?.rating}
                     </span>
                   </div>
                   <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 lg:grid-cols-6 gap-2">
@@ -1408,18 +1671,20 @@ export const TimeAndPsychologyView: React.FC<CommonAnalyticsProps> = ({
                         type="button"
                         onClick={() =>
                           onOpenGamesDrawer(
-                            `مباراة ${pt.dateLabel} ضد ${pt.opponentName}`,
+                            isAr
+                              ? `مباراة ${pt.dateLabel} ضد ${pt.opponentName}`
+                              : `Game on ${pt.dateLabel} vs ${pt.opponentName}`,
                             [pt.gameId]
                           )
                         }
-                        className="cm-press p-2.5 rounded border border-[var(--cm-border)] bg-[var(--cm-surface-alt)]/70 hover:border-[var(--cm-accent)] text-right space-y-1"
+                        className="cm-press p-2.5 rounded border border-[var(--cm-border)] bg-[var(--cm-surface-alt)]/70 hover:border-[var(--cm-accent)] text-start space-y-1"
                       >
                         <div className="flex items-center justify-between text-[11px] text-[var(--cm-text-muted)] font-mono">
                           <span>#{idx + 1}</span>
                           <span>{pt.dateLabel}</span>
                         </div>
                         <div className="font-mono font-bold text-sm text-[var(--cm-text)] tabular-nums">
-                          تقييم: {pt.rating}
+                          {isAr ? `تقييم: ${pt.rating}` : `Rating: ${pt.rating}`}
                         </div>
                         <div className="flex items-center justify-between text-xs font-mono tabular-nums">
                           <span className="text-[var(--cm-text)] font-semibold">
@@ -1435,10 +1700,16 @@ export const TimeAndPsychologyView: React.FC<CommonAnalyticsProps> = ({
                             }
                           >
                             {pt.result === 'win'
-                              ? 'فوز'
+                              ? isAr
+                                ? 'فوز'
+                                : 'Win'
                               : pt.result === 'loss'
-                              ? 'خسارة'
-                              : 'تعادل'}
+                              ? isAr
+                                ? 'خسارة'
+                                : 'Loss'
+                              : isAr
+                              ? 'تعادل'
+                              : 'Draw'}
                           </span>
                         </div>
                       </button>

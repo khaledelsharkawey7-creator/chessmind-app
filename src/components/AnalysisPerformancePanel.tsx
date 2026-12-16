@@ -131,15 +131,15 @@ export const AnalysisPerformancePanel: React.FC<AnalysisPerformancePanelProps> =
               <span>
                 {wakeLockActive
                   ? isAr
-                    ? 'الشاشة مفعّلة (Wake Lock)'
+                    ? 'إبقاء الشاشة نشطة: مفعّل'
                     : 'Wake Lock: ON'
                   : wakeLockSupported
                   ? isAr
-                    ? 'Wake Lock جاهز'
-                    : 'Wake Lock Ready'
+                    ? 'إبقاء الشاشة نشطة: جاهز'
+                    : 'Wake Lock: Ready'
                   : isAr
-                  ? 'Wake Lock غير مدعوم'
-                  : 'Wake Lock N/A'}
+                  ? 'إبقاء الشاشة نشطة: غير مدعوم'
+                  : 'Wake Lock: N/A'}
               </span>
             </span>
           )}
@@ -185,8 +185,8 @@ export const AnalysisPerformancePanel: React.FC<AnalysisPerformancePanelProps> =
           <Cpu className="w-3.5 h-3.5 text-[var(--cm-accent)] shrink-0" />
           <span>
             {isAr
-              ? `جاهز للتحليل المتوازي (${maxWorkers} عمال · Depth ${activeDepth}) — ابدأ الجلب أو ارفع ملف PGN لمتابعة الأداء المباشر.`
-              : `Ready for parallel analysis (${maxWorkers} workers · Depth ${activeDepth}) — start Fetch & Analyze or upload a PGN to monitor live speed.`}
+              ? `جاهز للتحليل المتوازي (${maxWorkers === 1 ? 'عامل واحد' : maxWorkers <= 10 ? `${maxWorkers} عمال` : `${maxWorkers} عامل`} · عمق ${activeDepth}) — ابدأ الجلب أو ارفع ملف PGN لمتابعة الأداء المباشر.`
+              : `Ready for parallel analysis (${maxWorkers} ${maxWorkers === 1 ? 'worker' : 'workers'} · Depth ${activeDepth}) — start Fetch & Analyze or upload a PGN to monitor live speed.`}
           </span>
         </div>
       )}
@@ -223,7 +223,9 @@ export const AnalysisPerformancePanel: React.FC<AnalysisPerformancePanelProps> =
         <div className="space-y-1">
           <div className="flex items-center justify-between text-[11px] font-mono text-[var(--cm-text-muted)] tabular-nums">
             <span>
-              {isAr ? `المحلّل: ${analyzed} من ${total} مباراة` : `Analyzed: ${analyzed} / ${total} games`}
+              {isAr
+                ? `المحلّل: ${analyzed} من ${total} مباراة`
+                : `Analyzed: ${analyzed} / ${total} ${total === 1 ? 'game' : 'games'}`}
             </span>
             <span className="font-bold text-[var(--cm-text)]">{pct}%</span>
           </div>
@@ -255,7 +257,9 @@ export const AnalysisPerformancePanel: React.FC<AnalysisPerformancePanelProps> =
             </div>
             <div data-testid="perf-avg-sec" className="mt-0.5 font-mono font-bold text-sm text-[var(--cm-text)]">
               {telemetry.avgSecPerGame !== null
-                ? `${telemetry.avgSecPerGame}s`
+                ? isAr
+                  ? `${telemetry.avgSecPerGame} ث`
+                  : `${telemetry.avgSecPerGame}s`
                 : '—'}
             </div>
           </div>
@@ -267,7 +271,9 @@ export const AnalysisPerformancePanel: React.FC<AnalysisPerformancePanelProps> =
             </div>
             <div data-testid="perf-games-per-hour" className="mt-0.5 font-mono font-bold text-sm text-[var(--cm-text)]">
               {telemetry.gamesPerHour !== null
-                ? `${telemetry.gamesPerHour} /h`
+                ? isAr
+                  ? `${telemetry.gamesPerHour} /ساعة`
+                  : `${telemetry.gamesPerHour} /h`
                 : '—'}
             </div>
           </div>
@@ -343,7 +349,7 @@ export const AnalysisPerformancePanel: React.FC<AnalysisPerformancePanelProps> =
               >
                 <div className="min-w-0">
                   <div className="font-bold text-[var(--cm-text)] flex items-center gap-1.5">
-                    <span>Worker #{w.workerId}</span>
+                    <span>{isAr ? `عامل #${w.workerId}` : `Worker #${w.workerId}`}</span>
                     <span className="px-1.5 py-0.5 rounded bg-[var(--cm-surface)] border border-[var(--cm-border)] text-[10px]">
                       {statusLabel}
                     </span>
@@ -396,14 +402,14 @@ export const AnalysisPerformancePanel: React.FC<AnalysisPerformancePanelProps> =
     ? total > 0
       ? isAr
         ? `مكتمل • ${analyzed}/${total} مباراة • ${pct}%`
-        : `Done • ${analyzed}/${total} games • ${pct}%`
+        : `Done • ${analyzed}/${total} ${total === 1 ? 'game' : 'games'} • ${pct}%`
       : isAr
       ? `مكتمل • ${progressText || 'اكتمل التحليل'}`
       : `Done • ${progressText || 'Analysis complete'}`
     : total > 0
     ? isAr
       ? `${isPaused ? 'متوقف' : 'جاري التحليل'}: ${analyzed}/${total} مباراة • ${pct}% • العمال: ${activeWorkers}/${maxWorkers}`
-      : `${isPaused ? 'Paused' : 'Analyzing'}: ${analyzed}/${total} games • ${pct}% • Workers: ${activeWorkers}/${maxWorkers}`
+      : `${isPaused ? 'Paused' : 'Analyzing'}: ${analyzed}/${total} ${total === 1 ? 'game' : 'games'} • ${pct}% • Workers: ${activeWorkers}/${maxWorkers}`
     : isAr
     ? `${isPaused ? 'متوقف' : 'جاري التحليل'}... • العمال: ${activeWorkers}/${maxWorkers}`
     : `${isPaused ? 'Paused' : 'Analyzing'}... • Workers: ${activeWorkers}/${maxWorkers}`;

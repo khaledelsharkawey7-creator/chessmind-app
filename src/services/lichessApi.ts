@@ -1,4 +1,4 @@
-import { FetchFilterOptions } from '../types/chess';
+import { AppLanguage, FetchFilterOptions } from '../types/chess';
 import {
   parseLichessNdjsonObject,
   RawLichessGameInput,
@@ -46,9 +46,12 @@ export function getLatestGameTimestamp(
 /**
  * Formats a game timestamp (ms) into YYYY/MM/DD HH:MM:SS for display.
  */
-export function formatGameTimestampAr(timestampMs: number | null | undefined): string {
+export function formatGameTimestampAr(
+  timestampMs: number | null | undefined,
+  language: AppLanguage = 'ar'
+): string {
   if (!timestampMs || !Number.isFinite(timestampMs)) {
-    return 'غير متاح بعد';
+    return language === 'ar' ? 'غير متاح بعد' : 'Not available yet';
   }
   const d = new Date(timestampMs);
   const yyyy = d.getFullYear();
@@ -112,14 +115,18 @@ export function buildLichessGamesApiUrl(options: FetchFilterOptions): string {
  */
 export async function fetchLichessUserGames(
   options: FetchFilterOptions,
-  onStatusUpdate?: (msgAr: string) => void
+  onStatusUpdate?: (msg: string) => void,
+  language: AppLanguage = 'ar'
 ): Promise<LichessFetchResult> {
+  const isAr = language === 'ar';
   const cleanUser = options.username.trim();
   if (!cleanUser) {
     return {
       success: false,
       games: [],
-      errorReasonAr: 'يرجى إدخال اسم المستخدم على منصة Lichess أولاً.',
+      errorReasonAr: isAr
+        ? 'يرجى إدخال اسم المستخدم على منصة Lichess أولاً.'
+        : 'Please enter a Lichess username first.',
     };
   }
 
@@ -129,10 +136,16 @@ export async function fetchLichessUserGames(
     try {
       onStatusUpdate?.(
         isRetryAfter429
-          ? 'جاري استئناف جلب المباريات من Lichess بعد انتهاء مهلة الانتظار...'
+          ? isAr
+            ? 'جاري استئناف جلب المباريات من Lichess بعد انتهاء مهلة الانتظار...'
+            : 'Resuming Lichess games fetch after rate-limit cooldown...'
           : options.isSyncLatest
-          ? `جاري فحص وجلب أحدث المباريات للمستخدم ${cleanUser} من Lichess بدون كاش...`
-          : `جاري الاتصال بواجهة Lichess المفتوحة لجلب أحدث مباريات ${cleanUser}...`
+          ? isAr
+            ? `جاري فحص وجلب أحدث المباريات للمستخدم ${cleanUser} من Lichess بدون كاش...`
+            : `Checking and fetching latest Lichess games for "${cleanUser}"...`
+          : isAr
+          ? `جاري الاتصال بواجهة Lichess المفتوحة لجلب أحدث مباريات ${cleanUser}...`
+          : `Connecting to Lichess API to fetch games for "${cleanUser}"...`
       );
 
       const response = await fetch(url, {
@@ -149,14 +162,17 @@ export async function fetchLichessUserGames(
             success: false,
             games: [],
             requestUrl: url,
-            errorReasonAr:
-              'استمر تقييد المعدل (HTTP 429) من خادم Lichess بعد الانتظار 60 ثانية. يمكنك رفع ملف PGN يدوياً مباشرةً.',
+            errorReasonAr: isAr
+              ? 'استمر تقييد المعدل (HTTP 429) من خادم Lichess بعد الانتظار 60 ثانية. يمكنك رفع ملف PGN يدوياً مباشرةً.'
+              : 'Lichess rate limit (HTTP 429) persisted after waiting 60 seconds. You can upload a PGN file manually instead.',
           };
         }
         // Wait 60 seconds as required by Lichess API rate limit policy
         for (let sec = 60; sec > 0; sec--) {
           onStatusUpdate?.(
-            `تم الوصول إلى حد الطلبات المؤقت على Lichess (رمز 429). ننتظر ${sec} ثانية قبل الاستكمال التلقائي...`
+            isAr
+              ? `تم الوصول إلى حد الطلبات المؤقت على Lichess (رمز 429). ننتظر ${sec} ثانية قبل الاستكمال التلقائي...`
+              : `Lichess temporary rate limit reached (HTTP 429). Waiting ${sec}s before retrying automatically...`
           );
           await new Promise((r) => setTimeout(r, 1000));
         }
@@ -168,7 +184,9 @@ export async function fetchLichessUserGames(
           success: false,
           games: [],
           requestUrl: url,
-          errorReasonAr: `لم يتم العثور على المستخدم "${cleanUser}" على منصة Lichess (رمز الخطأ 404). تأكد من كتابة الاسم بشكل صحيح أو ارفع ملف PGN يدوياً.`,
+          errorReasonAr: isAr
+            ? `لم يتم العثور على المستخدم "${cleanUser}" على منصة Lichess (رمز الخطأ 404). تأكد من كتابة الاسم بشكل صحيح أو ارفع ملف PGN يدوياً.`
+            : `User "${cleanUser}" was not found on Lichess (HTTP 404). Check the spelling or upload a PGN file manually.`,
         };
       }
 
@@ -177,7 +195,9 @@ export async function fetchLichessUserGames(
           success: false,
           games: [],
           requestUrl: url,
-          errorReasonAr: `فشل الطلب من خادم Lichess (رمز الحالة HTTP ${response.status}). يمكنك استخدام بديل رفع ملف PGN يدوياً.`,
+          errorReasonAr: isAr
+            ? `فشل الطلب من خادم Lichess (رمز الحالة HTTP ${response.status}). يمكنك استخدام بديل رفع ملف PGN يدوياً.`
+            : `Request to Lichess failed (HTTP ${response.status}). You can upload a PGN file manually instead.`,
         };
       }
 
@@ -222,7 +242,9 @@ export async function fetchLichessUserGames(
           success: false,
           games: [],
           requestUrl: url,
-          errorReasonAr: `لم يتم العثور على مباريات عامة تطابق الفلاتر المحددة للمستخدم "${cleanUser}". جرّب توسيع الفلاتر أو ارفع ملف PGN يدوياً.`,
+          errorReasonAr: isAr
+            ? `لم يتم العثور على مباريات عامة تطابق الفلاتر المحددة للمستخدم "${cleanUser}". جرّب توسيع الفلاتر أو ارفع ملف PGN يدوياً.`
+            : `No public games matching your filters were found for "${cleanUser}". Try broadening the filters or upload a PGN file manually.`,
         };
       }
 
@@ -236,9 +258,13 @@ export async function fetchLichessUserGames(
         success: false,
         games: [],
         requestUrl: url,
-        errorReasonAr: `تعذر الاتصال المباشر بخادم Lichess بسبب الشبكة أو قيود المتصفح (CORS / Network Error: ${
-          err?.message || 'غير معروف'
-        }). استخدم زر "رفع ملف PGN يدوياً" أدناه لتحليل مبارياتك محلياً بالكامل.`,
+        errorReasonAr: isAr
+          ? `تعذر الاتصال المباشر بخادم Lichess بسبب الشبكة أو قيود المتصفح (CORS / Network Error: ${
+              err?.message || 'غير معروف'
+            }). استخدم زر "رفع ملف PGN يدوياً" أدناه لتحليل مبارياتك محلياً بالكامل.`
+          : `Could not reach Lichess due to network or browser restrictions (${
+              err?.message || 'Unknown error'
+            }). Use "Upload PGN manually" below to analyze your games locally.`,
       };
     }
   };

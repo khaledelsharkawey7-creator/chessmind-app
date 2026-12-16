@@ -974,9 +974,11 @@ public class AnalysisForegroundService extends Service {
                         ? "ChessMind — اكتمل تحليل المباريات"
                         : "ChessMind — Analysis Complete";
                     String doneBody = isAr
-                        ? "اكتمل تحليل " + overallDone + " مباراة بمحرك Stockfish (عمق " + depth + ") في " +
+                        ? "اكتمل تحليل " + overallDone + (overallDone >= 3 && overallDone <= 10 ? " مباريات" : " مباراة") +
+                          " بمحرك Stockfish (عمق " + depth + ") في " +
                           String.format(java.util.Locale.US, "%.1f", totalElapsedMs / 1000.0) + " ثانية."
-                        : "Completed analyzing " + overallDone + " games with Stockfish (Depth " + depth + ") in " +
+                        : "Completed analyzing " + overallDone + (overallDone == 1 ? " game" : " games") +
+                          " with Stockfish (Depth " + depth + ") in " +
                           String.format(java.util.Locale.US, "%.1f", totalElapsedMs / 1000.0) + "s.";
                     postCompletionNotificationIfPermitted(appContext, doneTitle, doneBody);
                     emitFinishedToListener(completedStatus);
@@ -1285,12 +1287,18 @@ public class AnalysisForegroundService extends Service {
         int safeDone = Math.max(0, Math.min(safeTotal, completed));
         if (paused) {
             return isAr
-                ? "التحليل متوقف مؤقتاً • تم إنجاز " + safeDone + " من " + safeTotal + " مباراة"
-                : "Analysis paused • Completed " + safeDone + " of " + safeTotal + " games";
+                ? "التحليل متوقف مؤقتاً • تم إنجاز " + safeDone + " من " + safeTotal +
+                  (safeTotal >= 3 && safeTotal <= 10 ? " مباريات" : " مباراة")
+                : "Analysis paused • Completed " + safeDone + " of " + safeTotal +
+                  (safeTotal == 1 ? " game" : " games");
         }
         return isAr
-            ? "تم تحليل " + safeDone + " من " + safeTotal + " مباراة بمحرك Stockfish الأصلي (عمق " + depth + ")..."
-            : "Analyzed " + safeDone + " of " + safeTotal + " games with Native Stockfish (Depth " + depth + ")...";
+            ? "تم تحليل " + safeDone + " من " + safeTotal +
+              (safeTotal >= 3 && safeTotal <= 10 ? " مباريات" : " مباراة") +
+              " بمحرك Stockfish الأصلي (عمق " + depth + ")..."
+            : "Analyzed " + safeDone + " of " + safeTotal +
+              (safeTotal == 1 ? " game" : " games") +
+              " with Native Stockfish (Depth " + depth + ")...";
     }
 
     private static void postProgressNotificationIfPermitted(

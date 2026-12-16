@@ -42,6 +42,12 @@ import {
   TrainingPuzzle,
 } from './types/chess';
 import {
+  formatGamesCount,
+  formatPuzzlesCount,
+  formatTimeClassLabel,
+  localizeFallbackOpeningName,
+} from './utils/i18nHelpers';
+import {
   checkAndResetDataForNewAppVersion,
   clearAllDatabase,
   clearAnalysisSession,
@@ -761,7 +767,7 @@ export default function App() {
               setProgressText(
                 progAr
                   ? `تم تحليل وحفظ ${doneCount}/${totalCount} مباراة (آخر مباراة: ${latestGame.gameId} — دقة ${latestGame.userAccuracy}%)`
-                  : `Analyzed & saved ${doneCount}/${totalCount} games (latest: ${latestGame.gameId} — ${latestGame.userAccuracy}%)`
+                  : `Analyzed & saved ${doneCount}/${totalCount} ${totalCount === 1 ? 'game' : 'games'} (latest: ${latestGame.gameId} — ${latestGame.userAccuracy}%)`
               );
               if (ctx?.isAutoResumed) {
                 setAutoResumeBanner((prev) =>
@@ -856,10 +862,10 @@ export default function App() {
 
               const doneAr = languageRef.current === 'ar';
               const completionMsg = doneAr
-                ? `اكتمل تحليل ${analyzedTotal} مباراة جديدة${
-                    skipped > 0 ? ` (وتم تخطي ${skipped} مباراة محفوظة)` : ''
+                ? `اكتمل تحليل ${formatGamesCount(analyzedTotal, 'ar')} جديدة${
+                    skipped > 0 ? ` (وتم تخطي ${formatGamesCount(skipped, 'ar')} محفوظة)` : ''
                   } في ${elapsedSec} ثانية.`
-                : `Completed analyzing ${analyzedTotal} games in ${elapsedSec}s.`;
+                : `Completed analyzing ${formatGamesCount(analyzedTotal, 'en')} in ${elapsedSec}s.`;
 
               setProgressText(completionMsg);
               setIsAnalyzing(false);
@@ -1300,7 +1306,7 @@ export default function App() {
               : `ChessMind — Analyzing Games (${doneCount}/${totalCount})`,
             body: progAr
               ? `تم تحليل ${doneCount} من ${totalCount} مباراة • آخر دقة: ${analyzedGame.userAccuracy}%`
-              : `Analyzed ${doneCount} of ${totalCount} games • Latest accuracy: ${analyzedGame.userAccuracy}%`,
+              : `Analyzed ${doneCount} of ${totalCount} ${totalCount === 1 ? 'game' : 'games'} • Latest accuracy: ${analyzedGame.userAccuracy}%`,
           });
 
           // 5. Update React UI progressively inside startTransition so the main thread stays responsive
@@ -1319,7 +1325,7 @@ export default function App() {
             setProgressText(
               progAr
                 ? `تم تحليل وحفظ ${doneCount}/${totalCount} مباراة (آخر مباراة: ${analyzedGame.gameId} — دقة ${analyzedGame.userAccuracy}%)`
-                : `Analyzed & saved ${doneCount}/${totalCount} games (latest: ${analyzedGame.gameId} — ${analyzedGame.userAccuracy}%)`
+                : `Analyzed & saved ${doneCount}/${totalCount} ${totalCount === 1 ? 'game' : 'games'} (latest: ${analyzedGame.gameId} — ${analyzedGame.userAccuracy}%)`
             );
             if (options?.isAutoResumed) {
               setAutoResumeBanner((prev) =>
@@ -1356,10 +1362,10 @@ export default function App() {
     setAutoResumeBanner(null);
     const doneAr = languageRef.current === 'ar';
     const completionMsg = doneAr
-      ? `اكتمل تحليل ${batchResult.analyzedGames.length} مباراة جديدة${
-          skippedCount > 0 ? ` (وتم تخطي ${skippedCount} مباراة محفوظة)` : ''
+      ? `اكتمل تحليل ${formatGamesCount(batchResult.analyzedGames.length, 'ar')} جديدة${
+          skippedCount > 0 ? ` (وتم تخطي ${formatGamesCount(skippedCount, 'ar')} محفوظة)` : ''
         } في ${(batchResult.elapsedMs / 1000).toFixed(1)} ثانية.`
-      : `Completed analyzing ${batchResult.analyzedGames.length} games in ${(batchResult.elapsedMs / 1000).toFixed(1)}s.`;
+      : `Completed analyzing ${formatGamesCount(batchResult.analyzedGames.length, 'en')} in ${(batchResult.elapsedMs / 1000).toFixed(1)}s.`;
 
     setProgressText(completionMsg);
     setIsAnalyzing(false);
@@ -1563,7 +1569,8 @@ export default function App() {
           periodDays,
           stockfishDepth,
         },
-        (msg) => setProgressText(msg)
+        (msg) => setProgressText(msg),
+        languageRef.current
       );
       if (lichessRes.success) {
         combinedRaw.push(...lichessRes.games);
@@ -1589,11 +1596,19 @@ export default function App() {
             periodDays: periodDays === 'all' ? 0 : periodDays,
             stockfishDepth,
           },
-          (msg) => setProgressText(msg)
+          (msg) => setProgressText(msg),
+          languageRef.current
         );
         combinedRaw.push(...chessComRes.rawGames);
       } catch (err: any) {
-        errors.push(`Chess.com: ${err?.message || 'تعذر جلب المباريات'}`);
+        errors.push(
+          `Chess.com: ${
+            err?.message ||
+            (languageRef.current === 'ar'
+              ? 'تعذر جلب المباريات'
+              : 'Unable to fetch games')
+          }`
+        );
       }
     }
 
@@ -1670,7 +1685,8 @@ export default function App() {
           sinceTimestampMs:
             lastLichessTs !== null ? lastLichessTs + 1 : undefined,
         },
-        (msg) => setProgressText(msg)
+        (msg) => setProgressText(msg),
+        languageRef.current
       );
       if (res.success) {
         fetchedRaw.push(...res.games);
@@ -1698,7 +1714,8 @@ export default function App() {
             sinceTimestampMs:
               lastChessComTs !== null ? lastChessComTs + 1 : undefined,
           },
-          (msg) => setProgressText(msg)
+          (msg) => setProgressText(msg),
+          languageRef.current
         );
         fetchedRaw.push(...res.rawGames);
       } catch {
@@ -1737,8 +1754,8 @@ export default function App() {
 
     setSyncNotification({
       messageAr: isAr
-        ? `تم جلب ${newRawGames.length} مباراة جديدة`
-        : `Fetched ${newRawGames.length} new games`,
+        ? `تم جلب ${formatGamesCount(newRawGames.length, 'ar')} جديدة`
+        : `Fetched ${newRawGames.length} new ${newRawGames.length === 1 ? 'game' : 'games'}`,
       newCount: newRawGames.length,
       latestTimestampMs: latestAvailableTimestamp,
       pendingNewRawGames: newRawGames,
@@ -1843,21 +1860,26 @@ export default function App() {
           periodDays,
           stockfishDepth,
         },
-        (msg) => setProgressText(msg)
+        (msg) => setProgressText(msg),
+        languageRef.current
       );
       if (result.success) batch.push(...result.games);
     }
     if (cleanChessCom) {
       try {
-        const ccRes = await fetchChessComUserGames({
-          username: cleanChessCom,
-          chessComUsername: cleanChessCom,
-          maxGames,
-          speeds: ['rapid'],
-          color: selectedColor,
-          periodDays: periodDays === 'all' ? 0 : periodDays,
-          stockfishDepth,
-        });
+        const ccRes = await fetchChessComUserGames(
+          {
+            username: cleanChessCom,
+            chessComUsername: cleanChessCom,
+            maxGames,
+            speeds: ['rapid'],
+            color: selectedColor,
+            periodDays: periodDays === 'all' ? 0 : periodDays,
+            stockfishDepth,
+          },
+          undefined,
+          languageRef.current
+        );
         batch.push(...ccRes.rawGames);
       } catch {
         // ignore
@@ -1923,7 +1945,9 @@ export default function App() {
           const info = stockfishService.getEngineInfo();
           const label =
             info.backend === 'stockfish'
-              ? `Stockfish: ${ply}/${total} (D${stockfishDepth})`
+              ? isAr
+                ? `Stockfish: ${ply}/${total} (عمق ${stockfishDepth})`
+                : `Stockfish: ${ply}/${total} (D${stockfishDepth})`
               : isAr
               ? `محرك بديل: ${ply}/${total}`
               : `Fallback: ${ply}/${total}`;
@@ -2067,13 +2091,13 @@ export default function App() {
 
   // Reactive analytics, training plan, and regret moments for the active Global Scope
   const analytics = useMemo(
-    () => computeComprehensiveAnalytics(filteredGames),
-    [filteredGames]
+    () => computeComprehensiveAnalytics(filteredGames, language),
+    [filteredGames, language]
   );
 
   const trainingRecommendations = useMemo(
-    () => buildPersonalTrainingPlan(filteredGames, scopedPuzzles),
-    [filteredGames, scopedPuzzles]
+    () => buildPersonalTrainingPlan(filteredGames, scopedPuzzles, language),
+    [filteredGames, scopedPuzzles, language]
   );
 
   const regretMoments = useMemo(
@@ -2120,7 +2144,7 @@ export default function App() {
     e.target.value = '';
 
     const { summary, mergedGames, mergedPuzzles, restoredUsername } =
-      validateAndMergeBackupData(text, games, puzzles);
+      validateAndMergeBackupData(text, games, puzzles, language);
     setImportSummary(summary);
 
     if (summary.valid) {
@@ -2353,7 +2377,7 @@ export default function App() {
         accept=".pgn,text/plain"
         onChange={handlePgnFileUpload}
         className="hidden"
-        aria-label="رفع ملف PGN يدوياً"
+        aria-label={isAr ? 'رفع ملف PGN يدوياً' : 'Upload PGN file manually'}
       />
       <input
         ref={jsonImportInputRef}
@@ -2361,7 +2385,7 @@ export default function App() {
         accept=".json,application/json"
         onChange={handleImportBackupJson}
         className="hidden"
-        aria-label="استيراد نسخة احتياطية JSON"
+        aria-label={isAr ? 'استيراد نسخة احتياطية JSON' : 'Import JSON backup'}
       />
 
       {/* Single Game Full Analysis & Debug View */}
@@ -2432,8 +2456,8 @@ export default function App() {
                   </span>{' '}
                   <span>
                     {isAr
-                      ? `متبقي ${autoResumeBanner.remainingCount} مباراة غير محللة.`
-                      : `${autoResumeBanner.remainingCount} games remaining in queue.`}
+                      ? `متبقي ${formatGamesCount(autoResumeBanner.remainingCount, 'ar')} غير محللة.`
+                      : `${formatGamesCount(autoResumeBanner.remainingCount, 'en')} remaining in queue.`}
                   </span>
                 </div>
               </div>
@@ -2514,7 +2538,7 @@ export default function App() {
                     className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-[var(--cm-border-strong)] bg-[var(--cm-surface)] hover:bg-[var(--cm-surface-alt)] transition-colors"
                   >
                     <Download className="w-3.5 h-3.5" />
-                    <span>Export JSON</span>
+                    <span>{isAr ? 'تصدير JSON' : 'Export JSON'}</span>
                   </button>
 
                   <button
@@ -2523,7 +2547,7 @@ export default function App() {
                     className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-[var(--cm-border-strong)] bg-[var(--cm-surface)] hover:bg-[var(--cm-surface-alt)] transition-colors"
                   >
                     <Upload className="w-3.5 h-3.5" />
-                    <span>Import JSON</span>
+                    <span>{isAr ? 'استيراد JSON' : 'Import JSON'}</span>
                   </button>
                 </div>
               </div>
@@ -2547,7 +2571,7 @@ export default function App() {
                     dir="ltr"
                     value={username}
                     onChange={(e) => setUsername(e.target.value)}
-                    placeholder="e.g. DrNykterstein"
+                    placeholder={isAr ? 'مثال: DrNykterstein' : 'e.g. DrNykterstein'}
                     className="w-full min-w-0 px-3 py-2 text-xs font-mono rounded-lg border border-[var(--cm-border-strong)] bg-[var(--cm-surface-alt)] text-[var(--cm-text)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)]"
                   />
                 </div>
@@ -2566,7 +2590,7 @@ export default function App() {
                     dir="ltr"
                     value={chessComUsername}
                     onChange={(e) => setChessComUsername(e.target.value)}
-                    placeholder="e.g. Hikaru"
+                    placeholder={isAr ? 'مثال: Hikaru' : 'e.g. Hikaru'}
                     className="w-full min-w-0 px-3 py-2 text-xs font-mono rounded-lg border border-[var(--cm-border-strong)] bg-[var(--cm-surface-alt)] text-[var(--cm-text)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)]"
                   />
                 </div>
@@ -2888,16 +2912,19 @@ export default function App() {
 
                 <div className="text-xs text-[var(--cm-text-muted)] tabular-nums">
                   {isAr ? 'المحفوظ محلياً:' : 'Saved locally:'}{' '}
-                  <strong className="font-mono text-[var(--cm-text)]">{games.length}</strong>{' '}
-                  {isAr ? 'مباراة' : 'games'} ·{' '}
-                  <strong className="font-mono text-[var(--cm-text)]">{puzzles.length}</strong>{' '}
-                  {isAr ? 'تمرين' : 'puzzles'}
+                  <strong className="font-mono text-[var(--cm-text)]">
+                    {formatGamesCount(games.length, language)}
+                  </strong>{' '}
+                  ·{' '}
+                  <strong className="font-mono text-[var(--cm-text)]">
+                    {formatPuzzlesCount(puzzles.length, language)}
+                  </strong>
                   {latestSavedGameTimestamp !== null && (
                     <span>
                       {' '}
                       ·{' '}
                       <strong className="font-mono text-[var(--cm-text)]" dir="ltr">
-                        {formatGameTimestampAr(latestSavedGameTimestamp)}
+                        {formatGameTimestampAr(latestSavedGameTimestamp, language)}
                       </strong>
                     </span>
                   )}
@@ -2918,7 +2945,7 @@ export default function App() {
                 <span className="font-bold">{syncNotification.messageAr}</span>
                 {syncNotification.latestTimestampMs && (
                   <span className="font-mono text-[var(--cm-text-muted)]" dir="ltr">
-                    ({formatGameTimestampAr(syncNotification.latestTimestampMs)})
+                    ({formatGameTimestampAr(syncNotification.latestTimestampMs, language)})
                   </span>
                 )}
               </div>
@@ -3000,8 +3027,8 @@ export default function App() {
                 {importSummary.valid ? (
                   <span>
                     {isAr
-                      ? `تم استيراد النسخة الاحتياطية: +${importSummary.addedGames} مباراة، الإجمالي: ${importSummary.totalGamesAfter} مباراة و${importSummary.totalPuzzlesAfter} تمرين.`
-                      : `Backup imported: +${importSummary.addedGames} games, total ${importSummary.totalGamesAfter} games.`}
+                      ? `تم استيراد النسخة الاحتياطية: +${formatGamesCount(importSummary.addedGames, 'ar')}، الإجمالي: ${formatGamesCount(importSummary.totalGamesAfter, 'ar')} و${formatPuzzlesCount(importSummary.totalPuzzlesAfter, 'ar')}.`
+                      : `Backup imported: +${formatGamesCount(importSummary.addedGames, 'en')}, total ${formatGamesCount(importSummary.totalGamesAfter, 'en')} and ${formatPuzzlesCount(importSummary.totalPuzzlesAfter, 'en')}.`}
                   </span>
                 ) : (
                   <span>{importSummary.error}</span>
@@ -3144,13 +3171,13 @@ export default function App() {
                           type="button"
                           data-testid={`scope-time-${tc}`}
                           onClick={() => toggleGlobalTimeClass(tc)}
-                          className={`px-2.5 py-1 rounded-lg text-xs font-mono font-bold uppercase cm-press ${
+                          className={`px-2.5 py-1 rounded-lg text-xs font-mono font-bold cm-press ${
                             isSelected
                               ? 'bg-[var(--accent)] text-[var(--accent-text)] shadow-2xs'
                               : 'bg-[var(--cm-surface-alt)] text-[var(--cm-text-muted)]'
                           }`}
                         >
-                          {tc}
+                          {formatTimeClassLabel(tc, language)}
                         </button>
                       );
                     })}
@@ -3182,7 +3209,7 @@ export default function App() {
                     {isAr ? 'المستوى التقديري' : 'Estimated Level'}
                   </div>
                   <div className="mt-1 text-sm font-bold text-[var(--cm-text)] [overflow-wrap:anywhere]">
-                    {analytics.estimatedLevelLabelAr}
+                    {isAr ? analytics.estimatedLevelLabelAr : analytics.estimatedLevelLabelEn}
                   </div>
                   <div className="text-[11px] font-mono text-[var(--cm-text-muted)] mt-0.5">
                     Elo ~ {analytics.estimatedEloRange}
@@ -3373,8 +3400,7 @@ export default function App() {
                     <div className="p-3 rounded-lg border border-[var(--cm-border)] bg-[var(--cm-surface-alt)] space-y-2">
                       <div className="flex items-center justify-between text-xs">
                         <span className="font-bold text-[var(--cm-text)]">
-                          Lichess ({analytics.timelineByPlatform.lichess.length}{' '}
-                          {isAr ? 'مباراة' : 'games'})
+                          Lichess ({formatGamesCount(analytics.timelineByPlatform.lichess.length, language)})
                         </span>
                         {analytics.timelineByPlatform.lichess.length > 0 && (
                           <span className="font-mono font-bold">
@@ -3423,9 +3449,7 @@ export default function App() {
                     <div className="p-3 rounded-lg border border-[var(--cm-border)] bg-[var(--cm-surface-alt)] space-y-2">
                       <div className="flex items-center justify-between text-xs">
                         <span className="font-bold text-[var(--cm-text)]">
-                          Chess.com (
-                          {analytics.timelineByPlatform.chessCom.length}{' '}
-                          {isAr ? 'مباراة' : 'games'})
+                          Chess.com ({formatGamesCount(analytics.timelineByPlatform.chessCom.length, language)})
                         </span>
                         {analytics.timelineByPlatform.chessCom.length > 0 && (
                           <span className="font-mono font-bold">
@@ -3508,8 +3532,8 @@ export default function App() {
                   <div className="px-4 py-3 border-b border-[var(--cm-border)] bg-[var(--cm-surface-alt)] flex flex-wrap items-center justify-between gap-2">
                     <h2 className="text-sm font-bold">
                       {isAr
-                        ? `قائمة المباريات المحللة (${filteredGames.length} مباراة)`
-                        : `Analyzed Games List (${filteredGames.length} games)`}
+                        ? `قائمة المباريات المحللة (${formatGamesCount(filteredGames.length, 'ar')})`
+                        : `Analyzed Games List (${formatGamesCount(filteredGames.length, 'en')})`}
                     </h2>
                     <span className="text-xs text-[var(--cm-text-muted)]">
                       {isAr
@@ -3569,8 +3593,8 @@ export default function App() {
                                 >
                                   {isChessCom ? 'Chess.com' : 'Lichess'}
                                 </span>
-                                <span className="uppercase font-bold">
-                                  {g.timeClass || g.speed}
+                                <span className="font-bold">
+                                  {formatTimeClassLabel(g.timeClass || g.speed, language)}
                                 </span>{' '}
                                 <span className="text-[var(--cm-text-muted)]" dir="ltr">
                                   ({dateStr})
@@ -3586,7 +3610,7 @@ export default function App() {
                                     ? 'أسود'
                                     : 'Black'}
                                 </span>{' '}
-                                vs{' '}
+                                {isAr ? 'ضد' : 'vs'}{' '}
                                 <span className="font-semibold">
                                   {g.opponentName}
                                 </span>{' '}
@@ -3781,7 +3805,9 @@ export default function App() {
                     totalGames: analytics.totalGames,
                     avgAccuracy: analytics.avgAccuracy,
                     avgAcpl: analytics.avgAcpl,
-                    estimatedLevelLabel: analytics.estimatedLevelLabelAr,
+                    estimatedLevelLabel: isAr
+                      ? analytics.estimatedLevelLabelAr
+                      : analytics.estimatedLevelLabelEn,
                     estimatedEloRange: analytics.estimatedEloRange,
                   }}
                   isBatchAnalyzing={isAnalyzing}
@@ -3945,13 +3971,13 @@ export default function App() {
               <div>
                 <h3 className="text-sm font-bold text-[var(--cm-text)]">{gamesDrawer.title}</h3>
                 <p className="text-xs text-[var(--cm-text-muted)]">
-                  {drawerGamesList.length} {isAr ? 'مباراة' : 'games'}
+                  {formatGamesCount(drawerGamesList.length, language)}
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => setGamesDrawer(null)}
-                aria-label="إغلاق نافذة المباريات"
+                aria-label={isAr ? 'إغلاق نافذة المباريات' : 'Close games drawer'}
                 className="p-1.5 rounded hover:bg-[var(--cm-surface-hover)] cm-press"
               >
                 <X className="w-4 h-4" />
@@ -3981,10 +4007,10 @@ export default function App() {
                           : isAr
                           ? 'أسود'
                           : 'Black'}{' '}
-                        vs {g.opponentName} ({g.opponentRating})
+                        {isAr ? 'ضد' : 'vs'} {g.opponentName} ({g.opponentRating})
                       </div>
                       <div className="text-[var(--cm-text-muted)] font-mono [overflow-wrap:anywhere]">
-                        {g.eco} {g.openingName} · {g.userAccuracy}% · ACPL:{' '}
+                        {g.eco} {localizeFallbackOpeningName(g.openingName, language)} · {g.userAccuracy}% · ACPL:{' '}
                         {g.userAcpl ?? 25}
                       </div>
                     </div>
@@ -4006,6 +4032,7 @@ export default function App() {
 
       <AppUpdateModal
         update={availableUpdate}
+        language={language}
         onDismiss={() => setAvailableUpdate(null)}
       />
     </div>

@@ -46,19 +46,25 @@ export type MoveKind = 'capture' | 'check' | 'promotion' | 'castling' | 'quiet';
 export interface MistakeAnnotation {
   category: MistakeCategory;
   categoryLabelAr: string;
+  categoryLabelEn?: string;
   subTheme: TacticalSubTheme;
   subThemeLabelAr: string;
+  subThemeLabelEn?: string;
   positionStateBefore: PositionContextState;
   positionStateLabelAr: string;
+  positionStateLabelEn?: string;
   isTimeTrouble: boolean;
   isFastError: boolean;
   timeRemainingSec: number | null;
   timeSpentSec: number | null;
   pieceInvolved: string;
   pieceLabelAr: string;
+  pieceLabelEn?: string;
   moveKind: MoveKind;
   moveKindLabelAr: string;
+  moveKindLabelEn?: string;
   explanationAr: string;
+  explanationEn?: string;
   isHeuristic: boolean;
 }
 
@@ -172,12 +178,15 @@ export interface TrainingPuzzle {
   classification: 'Mistake' | 'Blunder';
   theme: TacticalSubTheme;
   themeLabelAr: string;
+  themeLabelEn?: string;
   categoryLabelAr: string;
+  categoryLabelEn?: string;
   phase: GamePhase;
   difficulty: 'easy' | 'medium' | 'hard';
   eco: string;
   openingName: string;
   explanationAr: string;
+  explanationEn?: string;
   opponentName: string;
   gameDate: number;
   // Spaced Repetition (SRS)
@@ -230,6 +239,7 @@ export interface RegretMoment {
   cpBefore: number;
   cpAfter: number;
   explanationAr: string;
+  explanationEn?: string;
   speed: GameSpeed;
   eco: string;
 }

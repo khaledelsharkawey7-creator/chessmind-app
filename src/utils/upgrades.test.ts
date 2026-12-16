@@ -53,7 +53,11 @@ test('extractOpeningFamily groups standard variations and puts unclear openings 
   );
   assert.deepEqual(extractOpeningFamily('Unknown Opening', '?'), {
     familyName: 'أخرى',
-    variationName: 'Unknown Opening',
+    variationName: 'افتتاحية غير مصنفة',
+  });
+  assert.deepEqual(extractOpeningFamily('Unknown Opening', '?', 'en'), {
+    familyName: 'Other',
+    variationName: 'Unclassified Opening',
   });
   assert.deepEqual(extractOpeningFamily('', 'B33'), {
     familyName: 'Sicilian Defense',

@@ -22,7 +22,21 @@ import {
   TacticalSubTheme,
   TrainingPuzzle,
 } from '../types/chess';
-import { PHASE_ARABIC, SUBTHEME_ARABIC } from '../utils/mistakeClassifier';
+import {
+  PHASE_ARABIC,
+  PHASE_ENGLISH,
+  SUBTHEME_ARABIC,
+  SUBTHEME_ENGLISH,
+  getPhaseLabel,
+  getSubThemeLabel,
+  resolvePuzzleExplanation,
+} from '../utils/mistakeClassifier';
+import {
+  formatDaysCount,
+  formatPositionsCount,
+  formatPuzzlesCount,
+  localizeFallbackOpeningName,
+} from '../utils/i18nHelpers';
 import { BoardArrow, ChessBoard } from './ChessBoard';
 import { EvaluationBar } from './EvaluationBar';
 import { InlineExplorerPanel, useInlineExplorer } from './InlineExplorerPanel';
@@ -200,7 +214,7 @@ export const PuzzlesTrainerView: React.FC<PuzzlesTrainerViewProps> = ({
     >();
     for (const p of puzzles) {
       const entry = themeStats.get(p.theme) || {
-        label: SUBTHEME_ARABIC[p.theme],
+        label: getSubThemeLabel(p.theme, language),
         count: 0,
         attempts: 0,
         successes: 0,
@@ -221,7 +235,7 @@ export const PuzzlesTrainerView: React.FC<PuzzlesTrainerViewProps> = ({
       avgTimeSec,
       weakestThemes,
     };
-  }, [puzzles]);
+  }, [puzzles, language]);
 
   const handleUserMove = (uci: string, san: string) => {
     if (!currentPuzzle) return;
@@ -358,7 +372,11 @@ export const PuzzlesTrainerView: React.FC<PuzzlesTrainerViewProps> = ({
 [Opening "${p.openingName}"]
 [Annotator "ChessMind / Stockfish"]
 
-{ النقلة التي لعبتها: ${p.playedMoveSan} — الحل الأفضل: ${p.bestMoveSan}. ${p.explanationAr} }
+{ ${
+  isAr
+    ? `النقلة التي لعبتها: ${p.playedMoveSan} — الحل الأفضل: ${p.bestMoveSan}. ${resolvePuzzleExplanation(p, 'ar')}`
+    : `Played: ${p.playedMoveSan} — Best: ${p.bestMoveSan}. ${resolvePuzzleExplanation(p, 'en')}`
+} }
 1. ${p.solutionLineSan.join(' ')} *
 `
         )
@@ -436,10 +454,16 @@ export const PuzzlesTrainerView: React.FC<PuzzlesTrainerViewProps> = ({
           <div className="space-y-0.5 min-w-0">
             <div className="font-bold text-[var(--cm-text)] flex items-center gap-1.5">
               <Play className="w-3.5 h-3.5 text-[var(--cm-accent)] shrink-0" />
-              <span>جلسة تدريب مخصّصة: {customSessionTitle || 'مواقف من أخطائك'}</span>
+              <span>
+                {isAr
+                  ? `جلسة تدريب مخصّصة: ${customSessionTitle || 'مواقف من أخطائك'}`
+                  : `Custom Training Session: ${customSessionTitle || 'Positions from your mistakes'}`}
+              </span>
             </div>
             <div className="text-[var(--cm-text-muted)] font-mono">
-              {activePuzzleList.length} موقف حقيقي مستخرج من مبارياتك
+              {isAr
+                ? `${formatPositionsCount(activePuzzleList.length, 'ar')} مستخرجة من مبارياتك`
+                : `${formatPositionsCount(activePuzzleList.length, 'en')} extracted from your games`}
             </div>
           </div>
           {onClearCustomSession && (
@@ -449,7 +473,7 @@ export const PuzzlesTrainerView: React.FC<PuzzlesTrainerViewProps> = ({
               onClick={onClearCustomSession}
               className="cm-press px-3 py-1.5 rounded-lg text-xs font-bold border border-[var(--cm-border-strong)] bg-[var(--cm-surface-alt)] hover:bg-[var(--cm-surface-hover)] text-[var(--cm-text)]"
             >
-              عرض كل التمارين
+              {isAr ? 'عرض كل التمارين' : 'Show All Puzzles'}
             </button>
           )}
         </div>
@@ -512,10 +536,26 @@ export const PuzzlesTrainerView: React.FC<PuzzlesTrainerViewProps> = ({
               <div className="p-3.5 rounded-lg border border-[var(--cm-warning)]/40 bg-[var(--cm-warning)]/10 text-xs text-[var(--cm-text)] flex items-start gap-2.5">
                 <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-[var(--cm-warning)]" />
                 <div>
-                  <span className="font-bold">تنبيه بنك التمارين: </span>
-                  عدد التمارين المتاحة حالياً هو{' '}
-                  <span className="font-mono font-bold">{puzzles.length}</span> تمرين.
-                  حلّل المزيد من المباريات لزيادة تنوّع المواقف التدريبية.
+                  <span className="font-bold">
+                    {isAr ? 'تنبيه بنك التمارين: ' : 'Puzzle Bank Notice: '}
+                  </span>
+                  {isAr ? (
+                    <>
+                      عدد التمارين المتاحة حالياً هو{' '}
+                      <span className="font-mono font-bold">
+                        {formatPuzzlesCount(puzzles.length, 'ar')}
+                      </span>
+                      . حلّل المزيد من المباريات لزيادة تنوّع المواقف التدريبية.
+                    </>
+                  ) : (
+                    <>
+                      You currently have{' '}
+                      <span className="font-mono font-bold">
+                        {formatPuzzlesCount(puzzles.length, 'en')}
+                      </span>{' '}
+                      available. Analyze more games to expand your training positions.
+                    </>
+                  )}
                 </div>
               </div>
             )}
@@ -524,39 +564,51 @@ export const PuzzlesTrainerView: React.FC<PuzzlesTrainerViewProps> = ({
             <div className="p-4 rounded-lg border border-[var(--cm-border)] bg-[var(--cm-surface)] flex flex-wrap items-center justify-between gap-4">
               <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-xs">
                 <div>
-                  <span className="text-[var(--cm-text-muted)]">إجمالي التمارين: </span>
+                  <span className="text-[var(--cm-text-muted)]">
+                    {isAr ? 'إجمالي التمارين: ' : 'Total Puzzles: '}
+                  </span>
                   <span className="font-mono font-bold text-sm tabular-nums text-[var(--cm-text)]">
                     {puzzles.length}
                   </span>
                 </div>
                 <span aria-hidden="true" className="text-[var(--cm-border-strong)]">·</span>
                 <div>
-                  <span className="text-[var(--cm-text-muted)]">مستحقة للمراجعة الآن: </span>
+                  <span className="text-[var(--cm-text-muted)]">
+                    {isAr ? 'مستحقة للمراجعة الآن: ' : 'Due for Review: '}
+                  </span>
                   <span className="font-mono font-bold text-sm text-[#B45309] dark:text-[#FBBF24] tabular-nums">
                     {srsStats.dueCount}
                   </span>
                 </div>
                 <span aria-hidden="true" className="text-[var(--cm-border-strong)]">·</span>
                 <div>
-                  <span className="text-[var(--cm-text-muted)]">نسبة الحل الصحيح: </span>
+                  <span className="text-[var(--cm-text-muted)]">
+                    {isAr ? 'نسبة الحل الصحيح: ' : 'Solve Rate: '}
+                  </span>
                   <span className="font-mono font-bold text-sm text-[var(--cm-text)] tabular-nums">
                     {srsStats.solveRatePct}%
                   </span>
                 </div>
                 <span aria-hidden="true" className="text-[var(--cm-border-strong)]">·</span>
                 <div>
-                  <span className="text-[var(--cm-text-muted)]">متوسط وقت الحل: </span>
+                  <span className="text-[var(--cm-text-muted)]">
+                    {isAr ? 'متوسط وقت الحل: ' : 'Avg Solve Time: '}
+                  </span>
                   <span className="font-mono font-bold text-sm tabular-nums text-[var(--cm-text)]">
-                    {srsStats.avgTimeSec} ث
+                    {isAr ? `${srsStats.avgTimeSec} ث` : `${srsStats.avgTimeSec}s`}
                   </span>
                 </div>
                 {srsStats.weakestThemes.length > 0 && (
                   <>
                     <span aria-hidden="true" className="text-[var(--cm-border-strong)]">·</span>
                     <div>
-                      <span className="text-[var(--cm-text-muted)]">أضعف المواضيع: </span>
+                      <span className="text-[var(--cm-text-muted)]">
+                        {isAr ? 'أضعف المواضيع: ' : 'Weakest Themes: '}
+                      </span>
                       <span className="font-semibold text-[var(--cm-text)]">
-                        {srsStats.weakestThemes.map((t) => `${t.label} (${t.count})`).join('، ')}
+                        {srsStats.weakestThemes
+                          .map((t) => `${t.label} (${t.count})`)
+                          .join(isAr ? '، ' : ', ')}
                       </span>
                     </div>
                   </>
@@ -571,7 +623,7 @@ export const PuzzlesTrainerView: React.FC<PuzzlesTrainerViewProps> = ({
                   className="cm-press inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border border-[var(--cm-border-strong)] bg-[var(--cm-surface-alt)] hover:bg-[var(--cm-surface-hover)] whitespace-nowrap"
                 >
                   <Download className="w-3.5 h-3.5" />
-                  <span>تصدير FEN</span>
+                  <span>{isAr ? 'تصدير FEN' : 'Export FEN'}</span>
                 </button>
                 <button
                   type="button"
@@ -580,7 +632,7 @@ export const PuzzlesTrainerView: React.FC<PuzzlesTrainerViewProps> = ({
                   className="cm-press inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border border-[var(--cm-border-strong)] bg-[var(--cm-surface-alt)] hover:bg-[var(--cm-surface-hover)] whitespace-nowrap"
                 >
                   <Download className="w-3.5 h-3.5" />
-                  <span>تصدير PGN</span>
+                  <span>{isAr ? 'تصدير PGN' : 'Export PGN'}</span>
                 </button>
               </div>
             </div>
@@ -598,31 +650,41 @@ export const PuzzlesTrainerView: React.FC<PuzzlesTrainerViewProps> = ({
             const activeParts: string[] = [];
             if (filterTheme !== 'all') {
               activeParts.push(
-                SUBTHEME_ARABIC[filterTheme as TacticalSubTheme] || filterTheme
+                getSubThemeLabel(filterTheme as TacticalSubTheme, language) || filterTheme
               );
             }
             if (filterPhase !== 'all') {
               activeParts.push(
-                PHASE_ARABIC[filterPhase as GamePhase] || filterPhase
+                getPhaseLabel(filterPhase as GamePhase, language) || filterPhase
               );
             }
             if (filterDifficulty !== 'all') {
               activeParts.push(
                 filterDifficulty === 'easy'
-                  ? 'سهل'
+                  ? isAr
+                    ? 'سهل'
+                    : 'Easy'
                   : filterDifficulty === 'medium'
-                  ? 'متوسط'
-                  : 'صعب'
+                  ? isAr
+                    ? 'متوسط'
+                    : 'Medium'
+                  : isAr
+                  ? 'صعب'
+                  : 'Hard'
               );
             }
             if (filterOpening !== 'all') {
               activeParts.push(filterOpening);
             }
             if (onlyDueSrs) {
-              activeParts.push('المستحقة فقط');
+              activeParts.push(isAr ? 'المستحقة فقط' : 'Due only');
             }
             const summaryLabel =
-              activeParts.length > 0 ? activeParts.join(' · ') : 'الكل';
+              activeParts.length > 0
+                ? activeParts.join(' · ')
+                : isAr
+                ? 'الكل'
+                : 'All';
 
             return (
               <button
@@ -635,7 +697,7 @@ export const PuzzlesTrainerView: React.FC<PuzzlesTrainerViewProps> = ({
                 <div className="flex items-center gap-2 min-w-0">
                   <Filter className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" />
                   <span className="font-semibold truncate tabular-nums">
-                    فلاتر التمارين • {summaryLabel} ({activePuzzleList.length})
+                    {isAr ? 'فلاتر التمارين' : 'Puzzle Filters'} • {summaryLabel} ({activePuzzleList.length})
                   </span>
                 </div>
                 <ChevronDown
@@ -654,7 +716,7 @@ export const PuzzlesTrainerView: React.FC<PuzzlesTrainerViewProps> = ({
             >
               <div>
                 <label className="block text-[11px] text-[var(--cm-text-muted)] mb-1">
-                  موضوع التمرين (تقديري)
+                  {isAr ? 'موضوع التمرين (تقديري)' : 'Puzzle Theme (Heuristic)'}
                 </label>
                 <select
                   value={filterTheme}
@@ -664,18 +726,20 @@ export const PuzzlesTrainerView: React.FC<PuzzlesTrainerViewProps> = ({
                   }}
                   className="w-full px-2.5 py-1.5 rounded border border-[var(--cm-border-strong)] bg-[var(--cm-surface)] text-[var(--cm-text)]"
                 >
-                  <option value="all">جميع المواضيع</option>
-                  {Object.entries(SUBTHEME_ARABIC).map(([k, label]) => (
-                    <option key={k} value={k}>
-                      {label}
-                    </option>
-                  ))}
+                  <option value="all">{isAr ? 'جميع المواضيع' : 'All Themes'}</option>
+                  {Object.entries(isAr ? SUBTHEME_ARABIC : SUBTHEME_ENGLISH).map(
+                    ([k, label]) => (
+                      <option key={k} value={k}>
+                        {label}
+                      </option>
+                    )
+                  )}
                 </select>
               </div>
 
               <div>
                 <label className="block text-[11px] text-[var(--cm-text-muted)] mb-1">
-                  المرحلة
+                  {isAr ? 'المرحلة' : 'Phase'}
                 </label>
                 <select
                   value={filterPhase}
@@ -685,18 +749,20 @@ export const PuzzlesTrainerView: React.FC<PuzzlesTrainerViewProps> = ({
                   }}
                   className="w-full px-2.5 py-1.5 rounded border border-[var(--cm-border-strong)] bg-[var(--cm-surface)] text-[var(--cm-text)]"
                 >
-                  <option value="all">جميع المراحل</option>
-                  {Object.entries(PHASE_ARABIC).map(([k, label]) => (
-                    <option key={k} value={k}>
-                      {label}
-                    </option>
-                  ))}
+                  <option value="all">{isAr ? 'جميع المراحل' : 'All Phases'}</option>
+                  {Object.entries(isAr ? PHASE_ARABIC : PHASE_ENGLISH).map(
+                    ([k, label]) => (
+                      <option key={k} value={k}>
+                        {label}
+                      </option>
+                    )
+                  )}
                 </select>
               </div>
 
               <div>
                 <label className="block text-[11px] text-[var(--cm-text-muted)] mb-1">
-                  الصعوبة
+                  {isAr ? 'الصعوبة' : 'Difficulty'}
                 </label>
                 <select
                   value={filterDifficulty}
@@ -706,16 +772,20 @@ export const PuzzlesTrainerView: React.FC<PuzzlesTrainerViewProps> = ({
                   }}
                   className="w-full px-2.5 py-1.5 rounded border border-[var(--cm-border-strong)] bg-[var(--cm-surface)] text-[var(--cm-text)]"
                 >
-                  <option value="all">جميع المستويات</option>
-                  <option value="easy">سهل (خطأ فادح واضح)</option>
-                  <option value="medium">متوسط</option>
-                  <option value="hard">صعب (سلسلة نقلات)</option>
+                  <option value="all">{isAr ? 'جميع المستويات' : 'All Levels'}</option>
+                  <option value="easy">
+                    {isAr ? 'سهل (خطأ فادح واضح)' : 'Easy (Clear Blunder)'}
+                  </option>
+                  <option value="medium">{isAr ? 'متوسط' : 'Medium'}</option>
+                  <option value="hard">
+                    {isAr ? 'صعب (سلسلة نقلات)' : 'Hard (Multi-Move Line)'}
+                  </option>
                 </select>
               </div>
 
               <div>
                 <label className="block text-[11px] text-[var(--cm-text-muted)] mb-1">
-                  الافتتاحية (ECO)
+                  {isAr ? 'الافتتاحية (ECO)' : 'Opening (ECO)'}
                 </label>
                 <select
                   value={filterOpening}
@@ -725,10 +795,10 @@ export const PuzzlesTrainerView: React.FC<PuzzlesTrainerViewProps> = ({
                   }}
                   className="w-full px-2.5 py-1.5 rounded border border-[var(--cm-border-strong)] bg-[var(--cm-surface)] text-[var(--cm-text)]"
                 >
-                  <option value="all">جميع الافتتاحيات</option>
+                  <option value="all">{isAr ? 'جميع الافتتاحيات' : 'All Openings'}</option>
                   {uniqueOpenings.map(([eco, label]) => (
                     <option key={eco} value={eco}>
-                      {label}
+                      {localizeFallbackOpeningName(label, language)}
                     </option>
                   ))}
                 </select>
@@ -747,7 +817,13 @@ export const PuzzlesTrainerView: React.FC<PuzzlesTrainerViewProps> = ({
                       : 'bg-[var(--cm-surface)] border-[var(--cm-border-strong)] text-[var(--cm-text)]'
                   }`}
                 >
-                  {onlyDueSrs ? 'عرض كل التمارين' : 'المستحقة للمراجعة فقط'}
+                  {onlyDueSrs
+                    ? isAr
+                      ? 'عرض كل التمارين'
+                      : 'Show All Puzzles'
+                    : isAr
+                    ? 'المستحقة للمراجعة فقط'
+                    : 'Due for Review Only'}
                 </button>
               </div>
             </div>
@@ -758,7 +834,9 @@ export const PuzzlesTrainerView: React.FC<PuzzlesTrainerViewProps> = ({
       {/* Main Interactive Puzzle Area */}
       {!currentPuzzle ? (
         <div className="p-10 text-center rounded-lg border border-[var(--cm-border)] bg-[var(--cm-surface)] text-sm text-[var(--cm-text-muted)]">
-          لا توجد تمارين تطابق الفلاتر الحالية. جرّب اختيار "جميع المواضيع" أو حلّل المزيد من المباريات.
+          {isAr
+            ? 'لا توجد تمارين تطابق الفلاتر الحالية. جرّب اختيار "جميع المواضيع" أو حلّل المزيد من المباريات.'
+            : 'No puzzles match the current filters. Try selecting "All Themes" or analyze more games.'}
         </div>
       ) : (
         <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12 gap-4 lg:gap-5 items-start lg:items-stretch lg:overflow-hidden">
@@ -784,12 +862,20 @@ export const PuzzlesTrainerView: React.FC<PuzzlesTrainerViewProps> = ({
                     className="font-bold text-[var(--cm-text)] truncate"
                   >
                     {warmupMode
-                      ? `إحماء #${currentIndex + 1} من ${activePuzzleList.length}`
-                      : `تمرين #${currentIndex + 1} من ${activePuzzleList.length}`}{' '}
+                      ? isAr
+                        ? `إحماء #${currentIndex + 1} من ${activePuzzleList.length}`
+                        : `Warmup #${currentIndex + 1} of ${activePuzzleList.length}`
+                      : isAr
+                      ? `تمرين #${currentIndex + 1} من ${activePuzzleList.length}`
+                      : `Puzzle #${currentIndex + 1} of ${activePuzzleList.length}`}{' '}
                     •{' '}
                     {currentPuzzle.userColor === 'white'
-                      ? 'دورك بالأبيض'
-                      : 'دورك بالأسود'}
+                      ? isAr
+                        ? 'دورك بالأبيض'
+                        : 'Your turn as White'
+                      : isAr
+                      ? 'دورك بالأسود'
+                      : 'Your turn as Black'}
                   </span>
                 </div>
 
@@ -811,7 +897,13 @@ export const PuzzlesTrainerView: React.FC<PuzzlesTrainerViewProps> = ({
                 >
                   <Sparkles className="w-3 h-3 shrink-0" />
                   <span>
-                    {inlineExplorer.isActive ? 'إغلاق المستكشف' : 'وضع المستكشف'}
+                    {inlineExplorer.isActive
+                      ? isAr
+                        ? 'إغلاق المستكشف'
+                        : 'Close Explorer'
+                      : isAr
+                      ? 'وضع المستكشف'
+                      : 'Explorer Mode'}
                   </span>
                 </button>
               </div>
@@ -824,6 +916,7 @@ export const PuzzlesTrainerView: React.FC<PuzzlesTrainerViewProps> = ({
                 }
                 orientation={currentPuzzle.userColor}
                 interactive={true}
+                language={language}
                 onMove={handleUserMove}
                 lastMoveUci={
                   inlineExplorer.isActive
@@ -858,6 +951,7 @@ export const PuzzlesTrainerView: React.FC<PuzzlesTrainerViewProps> = ({
                     isSearching={
                       inlineExplorer.isActive && inlineExplorer.isSearching
                     }
+                    language={language}
                   />
                 }
               />
@@ -866,7 +960,7 @@ export const PuzzlesTrainerView: React.FC<PuzzlesTrainerViewProps> = ({
               {inlineExplorer.isActive && (
                 <div
                   data-testid="puzzle-explorer-board-controls"
-                  dir="ltr"
+                  dir={isAr ? 'rtl' : 'ltr'}
                   className="cm-panel-slide flex items-center justify-between gap-1.5 px-0.5 py-1 text-xs"
                 >
                   <button
@@ -874,14 +968,19 @@ export const PuzzlesTrainerView: React.FC<PuzzlesTrainerViewProps> = ({
                     data-testid="puzzle-explorer-back-btn"
                     onClick={inlineExplorer.stepBack}
                     disabled={inlineExplorer.stepIndex === 0}
-                    aria-label="رجوع نقلة واحدة"
+                    aria-label={isAr ? 'رجوع نقلة واحدة' : 'Step back one move'}
                     className="cm-press inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-[var(--cm-border-strong)] bg-[var(--cm-surface-alt)] hover:bg-[var(--cm-surface-hover)] text-[var(--cm-text)] font-semibold disabled:opacity-40 whitespace-nowrap"
                   >
-                    <ChevronLeft className="w-3.5 h-3.5 shrink-0" />
-                    <span>رجوع</span>
+                    {isAr ? (
+                      <ChevronRight className="w-3.5 h-3.5 shrink-0" />
+                    ) : (
+                      <ChevronLeft className="w-3.5 h-3.5 shrink-0" />
+                    )}
+                    <span>{isAr ? 'رجوع' : 'Back'}</span>
                   </button>
 
                   <span
+                    dir="ltr"
                     data-testid="puzzle-explorer-move-counter"
                     className="px-2.5 py-1 rounded-md border border-[var(--cm-border)] bg-[var(--cm-surface-alt)] font-mono font-bold text-xs text-[var(--cm-text)] tabular-nums whitespace-nowrap"
                   >
@@ -895,11 +994,15 @@ export const PuzzlesTrainerView: React.FC<PuzzlesTrainerViewProps> = ({
                     disabled={
                       inlineExplorer.stepIndex >= inlineExplorer.steps.length - 1
                     }
-                    aria-label="تقدم نقلة واحدة"
+                    aria-label={isAr ? 'تقدم نقلة واحدة' : 'Step forward one move'}
                     className="cm-press inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-[var(--cm-border-strong)] bg-[var(--cm-surface-alt)] hover:bg-[var(--cm-surface-hover)] text-[var(--cm-text)] font-semibold disabled:opacity-40 whitespace-nowrap"
                   >
-                    <span>تقدم</span>
-                    <ChevronRight className="w-3.5 h-3.5 shrink-0" />
+                    <span>{isAr ? 'تقدم' : 'Forward'}</span>
+                    {isAr ? (
+                      <ChevronLeft className="w-3.5 h-3.5 shrink-0" />
+                    ) : (
+                      <ChevronRight className="w-3.5 h-3.5 shrink-0" />
+                    )}
                   </button>
 
                   <button
@@ -907,11 +1010,15 @@ export const PuzzlesTrainerView: React.FC<PuzzlesTrainerViewProps> = ({
                     data-testid="puzzle-explorer-reset-btn"
                     onClick={inlineExplorer.resetToRoot}
                     disabled={inlineExplorer.stepIndex === 0}
-                    aria-label="العودة لبداية التمرين في المستكشف"
+                    aria-label={
+                      isAr
+                        ? 'العودة لبداية التمرين في المستكشف'
+                        : 'Reset explorer to puzzle start'
+                    }
                     className="cm-press inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-[var(--cm-border-strong)] bg-[var(--cm-surface-alt)] hover:bg-[var(--cm-surface-hover)] text-[var(--cm-text)] font-semibold disabled:opacity-40 whitespace-nowrap"
                   >
                     <RotateCcw className="w-3.5 h-3.5 shrink-0" />
-                    <span>البداية</span>
+                    <span>{isAr ? 'البداية' : 'Reset'}</span>
                   </button>
                 </div>
               )}
@@ -933,7 +1040,7 @@ export const PuzzlesTrainerView: React.FC<PuzzlesTrainerViewProps> = ({
                     }
                     className="cm-press col-span-5 inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-lg border border-[var(--cm-border-strong)] bg-[var(--cm-surface)] hover:bg-[var(--cm-surface-hover)] text-[var(--cm-text)] whitespace-nowrap"
                   >
-                    <span>السابق</span>
+                    <span>{isAr ? 'السابق' : 'Previous'}</span>
                   </button>
                   <button
                     type="button"
@@ -943,8 +1050,10 @@ export const PuzzlesTrainerView: React.FC<PuzzlesTrainerViewProps> = ({
                     }
                     className="cm-press col-span-7 inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-bold rounded-lg bg-[var(--accent)] text-[var(--accent-text)] hover:opacity-90 whitespace-nowrap shadow-xs"
                   >
-                    <span>التمرين التالي</span>
-                    <SkipForward className="w-3.5 h-3.5 shrink-0" />
+                    <span>{isAr ? 'التمرين التالي' : 'Next Puzzle'}</span>
+                    <SkipForward
+                      className={`w-3.5 h-3.5 shrink-0 ${isAr ? 'scale-x-[-1]' : ''}`}
+                    />
                   </button>
                 </div>
 
@@ -965,7 +1074,7 @@ export const PuzzlesTrainerView: React.FC<PuzzlesTrainerViewProps> = ({
                     className="cm-press inline-flex items-center justify-center gap-1 px-2 py-2 text-xs font-medium rounded-lg border border-[var(--cm-border-strong)] bg-[var(--cm-surface)] hover:bg-[var(--cm-surface-hover)] text-[var(--cm-text)] whitespace-nowrap"
                   >
                     <RotateCcw className="w-3.5 h-3.5 shrink-0" />
-                    <span>إعادة الموقف</span>
+                    <span>{isAr ? 'إعادة الموقف' : 'Retry'}</span>
                   </button>
 
                   <button
@@ -976,7 +1085,7 @@ export const PuzzlesTrainerView: React.FC<PuzzlesTrainerViewProps> = ({
                     className="cm-press inline-flex items-center justify-center gap-1 px-2 py-2 text-xs font-semibold rounded-lg border border-[#B45309] text-[#B45309] dark:text-[#FBBF24] bg-[var(--cm-surface)] hover:bg-[#B45309]/10 disabled:opacity-40 whitespace-nowrap"
                   >
                     <HelpCircle className="w-3.5 h-3.5 shrink-0" />
-                    <span>اعرض الحل</span>
+                    <span>{isAr ? 'اعرض الحل' : 'Solution'}</span>
                   </button>
 
                   <button
@@ -987,7 +1096,7 @@ export const PuzzlesTrainerView: React.FC<PuzzlesTrainerViewProps> = ({
                     className="cm-press inline-flex items-center justify-center gap-1 px-2 py-2 text-xs font-medium rounded-lg border border-[var(--cm-border-strong)] bg-[var(--cm-surface)] hover:bg-[var(--cm-surface-hover)] text-[var(--cm-text)] disabled:opacity-40 whitespace-nowrap"
                   >
                     <Lightbulb className="w-3.5 h-3.5 shrink-0" />
-                    <span>تلميح</span>
+                    <span>{isAr ? 'تلميح' : 'Hint'}</span>
                   </button>
                 </div>
               </div>
@@ -1003,11 +1112,17 @@ export const PuzzlesTrainerView: React.FC<PuzzlesTrainerViewProps> = ({
               <div>
                 <h3 className="text-sm sm:text-base font-bold">
                   {warmupMode
-                    ? `إحماء سريع: تمرين ${currentIndex + 1} من ${activePuzzleList.length}`
-                    : `تفاصيل التمرين #${currentIndex + 1}`}
+                    ? isAr
+                      ? `إحماء سريع: تمرين ${currentIndex + 1} من ${activePuzzleList.length}`
+                      : `Quick Warmup: Puzzle ${currentIndex + 1} of ${activePuzzleList.length}`
+                    : isAr
+                    ? `تفاصيل التمرين #${currentIndex + 1}`
+                    : `Puzzle Details #${currentIndex + 1}`}
                 </h3>
                 <p className="text-xs text-[var(--cm-text-muted)] mt-0.5">
-                  من مباراتك ضد <span className="font-semibold">{currentPuzzle.opponentName}</span> · النقلة{' '}
+                  {isAr ? 'من مباراتك ضد' : 'From your game vs'}{' '}
+                  <span className="font-semibold">{currentPuzzle.opponentName}</span> ·{' '}
+                  {isAr ? 'النقلة' : 'Move'}{' '}
                   <span className="font-mono">{currentPuzzle.moveNumber}</span> ·{' '}
                   <span className="font-mono">{currentPuzzle.eco}</span>
                 </p>
@@ -1016,14 +1131,16 @@ export const PuzzlesTrainerView: React.FC<PuzzlesTrainerViewProps> = ({
 
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--cm-text-muted)]">
               <div>
-                موضوع تقديري:{' '}
+                {isAr ? 'موضوع تقديري:' : 'Heuristic Theme:'}{' '}
                 <span className="font-semibold text-[var(--cm-text)]">
-                  {currentPuzzle.themeLabelAr}
+                  {getSubThemeLabel(currentPuzzle.theme, language)}
                 </span>
               </div>
               <div>
-                المرحلة: {PHASE_ARABIC[currentPuzzle.phase]} · فاصل المراجعة:{' '}
-                {currentPuzzle.intervalDays || 1} يوم
+                {isAr ? 'المرحلة:' : 'Phase:'}{' '}
+                {getPhaseLabel(currentPuzzle.phase, language)} ·{' '}
+                {isAr ? 'فاصل المراجعة:' : 'Review Interval:'}{' '}
+                {formatDaysCount(currentPuzzle.intervalDays || 1, language)}
               </div>
             </div>
 
@@ -1031,8 +1148,13 @@ export const PuzzlesTrainerView: React.FC<PuzzlesTrainerViewProps> = ({
             <InlineExplorerPanel
               controller={inlineExplorer}
               isBatchAnalyzing={isBatchAnalyzing}
-              exitLabelAr="العودة للتمرين"
-              subtitleAr="استكشاف الموقف أو النقلة البديلة في نفس الرقعة"
+              language={language}
+              exitLabelAr={isAr ? 'العودة للتمرين' : 'Back to Puzzle'}
+              subtitleAr={
+                isAr
+                  ? 'استكشاف الموقف أو النقلة البديلة في نفس الرقعة'
+                  : 'Explore this position or alternative moves right on the board'
+              }
             />
 
             {/* Prompt banner */}
@@ -1040,13 +1162,20 @@ export const PuzzlesTrainerView: React.FC<PuzzlesTrainerViewProps> = ({
               <div className="font-semibold flex items-center gap-2">
                 <Play className="w-4 h-4 text-[var(--cm-accent)]" />
                 <span>
-                  دورك باللون{' '}
-                  {currentPuzzle.userColor === 'white' ? 'الأبيض' : 'الأسود'} —
-                  جد أفضل نقلة لتجنب الخطأ الذي وقع في المباراة!
+                  {isAr
+                    ? `دورك باللون ${currentPuzzle.userColor === 'white' ? 'الأبيض' : 'الأسود'} — جد أفضل نقلة لتجنب الخطأ الذي وقع في المباراة!`
+                    : `Your turn as ${currentPuzzle.userColor === 'white' ? 'White' : 'Black'} — find the best move to avoid the game mistake!`}
                 </span>
               </div>
               <div className="text-xs text-[var(--cm-text-muted)] mt-1">
-                التقييم قبل الخطأ: <span dir="ltr" className="font-mono">{(currentPuzzle.cpBefore / 100).toFixed(1)}</span> · تفوق الحل على ثاني خيار: <span dir="ltr" className="font-mono">+{currentPuzzle.winDiffOverSecondBest}% Win%</span>
+                {isAr ? 'التقييم قبل الخطأ:' : 'Eval before mistake:'}{' '}
+                <span dir="ltr" className="font-mono">
+                  {(currentPuzzle.cpBefore / 100).toFixed(1)}
+                </span>{' '}
+                · {isAr ? 'تفوق الحل على ثاني خيار:' : 'Lead over 2nd best:'}{' '}
+                <span dir="ltr" className="font-mono">
+                  +{currentPuzzle.winDiffOverSecondBest}%{isAr ? ' نسبة فوز' : ' Win%'}
+                </span>
               </div>
             </div>
 
@@ -1056,19 +1185,32 @@ export const PuzzlesTrainerView: React.FC<PuzzlesTrainerViewProps> = ({
                 <div className="font-bold flex items-center gap-1.5">
                   <XCircle className="w-4 h-4 shrink-0" />
                   <span>
-                    نقلة غير دقيقة
-                    {lastWrongMove ? ` (${lastWrongMove.san})` : ''}! حاول مرة أخرى.
+                    {isAr
+                      ? `نقلة غير دقيقة${lastWrongMove ? ` (${lastWrongMove.san})` : ''}! حاول مرة أخرى.`
+                      : `Not quite${lastWrongMove ? ` (${lastWrongMove.san})` : ''}! Try again.`}
                   </span>
                 </div>
                 {showHint && expectedCurrentUci && (
                   <div className="flex items-center gap-1.5 text-[#78350F] dark:text-[#FDE68A]">
                     <Lightbulb className="w-3.5 h-3.5 shrink-0" />
                     <span>
-                      تلميح: حرّك القطعة الموجودة في المربع{' '}
-                      <strong dir="ltr" className="font-mono uppercase">
-                        {expectedCurrentUci.slice(0, 2)}
-                      </strong>{' '}
-                      (المربع المظلل باللون الذهبي على الرقعة).
+                      {isAr ? (
+                        <>
+                          تلميح: حرّك القطعة الموجودة في المربع{' '}
+                          <strong dir="ltr" className="font-mono uppercase">
+                            {expectedCurrentUci.slice(0, 2)}
+                          </strong>{' '}
+                          (المربع المظلل باللون الذهبي على الرقعة).
+                        </>
+                      ) : (
+                        <>
+                          Hint: Move the piece on square{' '}
+                          <strong dir="ltr" className="font-mono uppercase">
+                            {expectedCurrentUci.slice(0, 2)}
+                          </strong>{' '}
+                          (highlighted in gold on the board).
+                        </>
+                      )}
                     </span>
                   </div>
                 )}
@@ -1086,7 +1228,15 @@ export const PuzzlesTrainerView: React.FC<PuzzlesTrainerViewProps> = ({
                   >
                     <Sparkles className="w-3.5 h-3.5" />
                     <span>
-                      استكشف <span dir="ltr" className="font-mono">{lastWrongMove.san}</span> بالمستكشف (لماذا هي خطأ؟)
+                      {isAr ? (
+                        <>
+                          استكشف <span dir="ltr" className="font-mono">{lastWrongMove.san}</span> بالمستكشف (لماذا هي خطأ؟)
+                        </>
+                      ) : (
+                        <>
+                          Explore <span dir="ltr" className="font-mono">{lastWrongMove.san}</span> in Explorer (Why is it wrong?)
+                        </>
+                      )}
                     </span>
                   </button>
                 )}
@@ -1107,14 +1257,26 @@ export const PuzzlesTrainerView: React.FC<PuzzlesTrainerViewProps> = ({
                     <>
                       <CheckCircle2 className="w-4 h-4 text-[var(--cm-accent)] shrink-0" />
                       <span>
-                        أحسنت! حللتَ التمرين بنجاح — سيعود للمراجعة بعد{' '}
-                        {madeWrongTry ? 1 : currentPuzzle.intervalDays <= 1 ? 3 : 7} أيام. (يمكنك لعب أي نقلة الآن للاستكشاف!)
+                        {(() => {
+                          const nextDays = madeWrongTry
+                            ? 1
+                            : currentPuzzle.intervalDays <= 1
+                            ? 3
+                            : 7;
+                          return isAr
+                            ? `أحسنت! حللتَ التمرين بنجاح — سيعود للمراجعة بعد ${formatDaysCount(nextDays, 'ar')}. (يمكنك لعب أي نقلة الآن للاستكشاف!)`
+                            : `Well done! Puzzle solved — next review in ${formatDaysCount(nextDays, 'en')}. (Feel free to play moves to explore!)`;
+                        })()}
                       </span>
                     </>
                   ) : (
                     <>
                       <HelpCircle className="w-4 h-4 shrink-0" />
-                      <span>تم عرض الحل — سيعود التمرين للمراجعة بعد يوم واحد. (الرقعة متاحة للاستكشاف!)</span>
+                      <span>
+                        {isAr
+                          ? 'تم عرض الحل — سيعود التمرين للمراجعة بعد يوم واحد. (الرقعة متاحة للاستكشاف!)'
+                          : 'Solution revealed — scheduled for review in 1 day. (Board is open to explore!)'}
+                      </span>
                     </>
                   )}
                 </div>
@@ -1122,7 +1284,9 @@ export const PuzzlesTrainerView: React.FC<PuzzlesTrainerViewProps> = ({
                 <div className="p-3 rounded bg-[var(--cm-surface)] text-[var(--cm-text)] space-y-1.5 border border-[var(--cm-border)]">
                   <div>
                     <span className="text-[var(--cm-text-muted)]">
-                      النقلة التي لعبتها فعلاً في المباراة:{' '}
+                      {isAr
+                        ? 'النقلة التي لعبتها فعلاً في المباراة: '
+                        : 'Move played in the game: '}
                     </span>
                     <span
                       dir="ltr"
@@ -1133,7 +1297,9 @@ export const PuzzlesTrainerView: React.FC<PuzzlesTrainerViewProps> = ({
                   </div>
                   <div>
                     <span className="text-[var(--cm-text-muted)]">
-                      أفضل سلسلة نقلات (Stockfish):{' '}
+                      {isAr
+                        ? 'أفضل سلسلة نقلات (Stockfish): '
+                        : 'Best line (Stockfish): '}
                     </span>
                     <span
                       dir="ltr"
@@ -1143,8 +1309,10 @@ export const PuzzlesTrainerView: React.FC<PuzzlesTrainerViewProps> = ({
                     </span>
                   </div>
                   <p className="leading-relaxed pt-1">
-                    <strong>لماذا كانت نقلتك خاطئة؟ </strong>
-                    {currentPuzzle.explanationAr}
+                    <strong>
+                      {isAr ? 'لماذا كانت نقلتك خاطئة؟ ' : 'Why was your move wrong? '}
+                    </strong>
+                    {resolvePuzzleExplanation(currentPuzzle, language)}
                   </p>
                 </div>
 
@@ -1156,7 +1324,11 @@ export const PuzzlesTrainerView: React.FC<PuzzlesTrainerViewProps> = ({
                     }
                     className="cm-press inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded bg-[var(--cm-accent)] text-[var(--cm-accent-fg)] hover:bg-[var(--cm-accent-hover)]"
                   >
-                    <span>افتح المباراة الأصلية عند النقلة #{currentPuzzle.moveNumber}</span>
+                    <span>
+                      {isAr
+                        ? `افتح المباراة الأصلية عند النقلة #${currentPuzzle.moveNumber}`
+                        : `Open original game at Move #${currentPuzzle.moveNumber}`}
+                    </span>
                   </button>
                 </div>
               </div>

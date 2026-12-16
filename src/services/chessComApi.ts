@@ -1,4 +1,5 @@
-import { FetchFilterOptions, TimeClass } from '../types/chess';
+import { AppLanguage, FetchFilterOptions, TimeClass } from '../types/chess';
+import { formatGamesCount } from '../utils/i18nHelpers';
 import { RawLichessGameInput, RawPlyEvaluation } from '../utils/gameParser';
 
 export interface ChessComFetchResult {
@@ -208,16 +209,26 @@ export function adaptChessComGameObject(
  */
 export async function fetchChessComUserGames(
   options: FetchFilterOptions & { sinceTimestampMs?: number },
-  onStatusUpdate?: (msg: string) => void
+  onStatusUpdate?: (msg: string) => void,
+  language: AppLanguage = 'ar'
 ): Promise<ChessComFetchResult> {
+  const isAr = language === 'ar';
   const cleanUser = (options.chessComUsername || options.username || '')
     .trim()
     .toLowerCase();
   if (!cleanUser) {
-    throw new Error('يرجى إدخال اسم مستخدم Chess.com صحيح.');
+    throw new Error(
+      isAr
+        ? 'يرجى إدخال اسم مستخدم Chess.com صحيح.'
+        : 'Please enter a valid Chess.com username.'
+    );
   }
 
-  onStatusUpdate?.(`جاري الاتصال بـ Chess.com لجلب أرشيف اللاعب "${cleanUser}"...`);
+  onStatusUpdate?.(
+    isAr
+      ? `جاري الاتصال بـ Chess.com لجلب أرشيف اللاعب "${cleanUser}"...`
+      : `Connecting to Chess.com to fetch archives for "${cleanUser}"...`
+  );
 
   const archivesUrl = `https://api.chess.com/pub/player/${encodeURIComponent(
     cleanUser
@@ -226,12 +237,16 @@ export async function fetchChessComUserGames(
   const archivesResp = await fetch(archivesUrl, { cache: 'no-store' });
   if (archivesResp.status === 404) {
     throw new Error(
-      `لم يتم العثور على اللاعب "${cleanUser}" على منصة Chess.com.`
+      isAr
+        ? `لم يتم العثور على اللاعب "${cleanUser}" على منصة Chess.com.`
+        : `Player "${cleanUser}" was not found on Chess.com.`
     );
   }
   if (!archivesResp.ok) {
     throw new Error(
-      `فشل جلب أرشيف Chess.com (رمز الحالة: ${archivesResp.status}).`
+      isAr
+        ? `فشل جلب أرشيف Chess.com (رمز الحالة: ${archivesResp.status}).`
+        : `Failed to fetch Chess.com archives (HTTP ${archivesResp.status}).`
     );
   }
 
@@ -276,8 +291,12 @@ export async function fetchChessComUserGames(
     const monthLabel = monthUrl.split('/').slice(-2).join('/');
     onStatusUpdate?.(
       isUnlimited
-        ? `جاري تحميل مباريات Chess.com لشهر ${monthLabel} (${collected.length} مباراة — الأرشيف الكامل)...`
-        : `جاري تحميل مباريات Chess.com لشهر ${monthLabel} (${collected.length}/${maxGames})...`
+        ? isAr
+          ? `جاري تحميل مباريات Chess.com لشهر ${monthLabel} (${formatGamesCount(collected.length, 'ar')} — الأرشيف الكامل)...`
+          : `Loading Chess.com games for ${monthLabel} (${formatGamesCount(collected.length, 'en')} — full archive)...`
+        : isAr
+        ? `جاري تحميل مباريات Chess.com لشهر ${monthLabel} (${collected.length}/${maxGames})...`
+        : `Loading Chess.com games for ${monthLabel} (${collected.length}/${maxGames})...`
     );
 
     const monthResp = await fetch(monthUrl, { cache: 'no-store' });

@@ -125,7 +125,9 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
                     : 'Tap the Share button at the bottom and select "Add to Home Screen".'}
                 </li>
                 <li>
-                  <strong>Desktop (Chrome / Edge):</strong>{' '}
+                  <strong>
+                    {isAr ? 'الكمبيوتر (Chrome / Edge):' : 'Desktop (Chrome / Edge):'}
+                  </strong>{' '}
                   {isAr
                     ? 'اضغط على أيقونة تثبيت التطبيق في شريط العنوان لتشغيله كنافذة مستقلة.'
                     : 'Click the install icon in the browser address bar to run ChessMind in a standalone window.'}
