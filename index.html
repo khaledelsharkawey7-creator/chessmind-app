@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" content="#141413" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="ChessMind" />
+    <link rel="manifest" href="/manifest.json" />
+    <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+    <link rel="apple-touch-icon" href="/icon.svg" />
+    <title>ChessMind — محلّل الشطرنج الشخصي</title>
+    <meta
+      name="description"
+      content="تطبيق شطرنج تقدمي يعمل بالكامل على جهازك لتحليل مباريات Lichess و Chess.com وبناء خطة تدريب شخصية بمحرك Stockfish."
+    />
+    <meta property="og:title" content="ChessMind — محلّل الشطرنج الشخصي" />
+    <meta
+      property="og:description"
+      content="تحليل مباريات Lichess و Chess.com بالكامل على جهازك بدون سيرفر خلفي مع خطة تدريب شخصية ومستكشف تفاعلي."
+    />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;500;600;700;800&family=IBM+Plex+Mono:wght@400;500;600;700&display=swap"
+      rel="stylesheet"
+    />
+  </head>
+  <body class="bg-[#F4F2EA] text-[#181817] dark:bg-[#141413] dark:text-[#F4F2EA] antialiased selection:bg-[#181817]/15 dark:selection:bg-[#F4F2EA]/20">
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

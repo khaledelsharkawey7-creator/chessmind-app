@@ -1,0 +1,21 @@
+{
+  "name": "ChessMind — مُحلّل الشطرنج الشخصي",
+  "short_name": "ChessMind",
+  "description": "تطبيق شطرنج تقدمي يعمل 100% على جهازك لتحليل مباريات Lichess و Chess.com وبناء خطة تدريب شخصية.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#141413",
+  "theme_color": "#141413",
+  "orientation": "portrait-primary",
+  "lang": "ar",
+  "dir": "rtl",
+  "categories": ["games", "education", "sports"],
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

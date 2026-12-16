@@ -1,0 +1,40 @@
+# Dependencies & Build Outputs
+node_modules/
+build/
+dist/
+coverage/
+
+# Environment & Secrets
+.env
+.env*
+*.local
+
+# Android / Capacitor Signing & Native Artifacts
+*.keystore
+*.jks
+keystore.properties
+android/keystore.properties
+android/local.properties
+.gradle/
+android/build/
+android/app/build/
+android/app/src/main/jniLibs/**/libstockfish.so
+*.apk
+*.aab
+
+# Agent, Scratch & Log Files
+.agent/
+.antigravity/
+.gemini/
+.aistudio/
+.playwright-cli/
+output.txt
+*.pbtxt
+*.log
+
+# OS, IDE & Cache Artifacts
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+.vite/

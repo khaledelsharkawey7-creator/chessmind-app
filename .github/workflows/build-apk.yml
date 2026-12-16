@@ -1,0 +1,252 @@
+name: Build ChessMind Android APK
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    name: Build Signed Release APK (Java 21 + Stockfish ARM64)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 24 LTS
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'npm'
+
+      - name: Set up JDK 21 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+          cache: 'gradle'
+
+      - name: Accept Android SDK licenses
+        run: |
+          if [ -n "${ANDROID_HOME:-}" ] && [ -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          fi
+
+      - name: Install npm dependencies
+        run: npm ci
+
+      - name: Typecheck (lint)
+        run: npm run lint
+
+      - name: Run unit tests
+        run: npm test
+
+      - name: Build production web assets
+        run: npm run build
+
+      - name: Sync web assets and Capacitor config to Android
+        run: npx cap sync android
+
+      - name: Cache native Stockfish arm64-v8a binary
+        id: cache-stockfish
+        uses: actions/cache@v4
+        with:
+          path: android/app/src/main/jniLibs/arm64-v8a/libstockfish.so
+          key: stockfish-android-armv8-sf_17.1-v1
+
+      - name: Download or compile official Stockfish (arm64-v8a)
+        run: |
+          set -euo pipefail
+          DEST_DIR="android/app/src/main/jniLibs/arm64-v8a"
+          DEST_BIN="${DEST_DIR}/libstockfish.so"
+          mkdir -p "$DEST_DIR"
+
+          if [ -f "$DEST_BIN" ] && file "$DEST_BIN" | grep -Eq "ELF 64-bit LSB.*ARM aarch64"; then
+            chmod +x "$DEST_BIN"
+            echo "Using cached valid arm64-v8a Stockfish binary."
+            exit 0
+          fi
+
+          rm -f "$DEST_BIN"
+          TMP_DIR="$(mktemp -d)"
+          trap 'rm -rf "$TMP_DIR"' EXIT
+
+          extract_aarch64_elf() {
+            local search_dir="$1"
+            while IFS= read -r -d '' candidate; do
+              if file -b "$candidate" | grep -Eq "ELF 64-bit LSB.*ARM aarch64"; then
+                cp "$candidate" "$DEST_BIN"
+                chmod +x "$DEST_BIN"
+                return 0
+              fi
+            done < <(find "$search_dir" -type f -print0)
+            return 1
+          }
+
+          # 1. Primary: Official Stockfish sf_17.1 baseline armv8 Android binary (100% arm64-v8a compatible)
+          SF17_URL="https://github.com/official-stockfish/Stockfish/releases/download/sf_17.1/stockfish-android-armv8.tar"
+          echo "Downloading official Stockfish Android armv8 release from ${SF17_URL}..."
+          if curl -fSL --retry 4 --retry-delay 3 "$SF17_URL" -o "$TMP_DIR/sf.tar"; then
+            mkdir -p "$TMP_DIR/extracted17"
+            if tar -xf "$TMP_DIR/sf.tar" -C "$TMP_DIR/extracted17" && extract_aarch64_elf "$TMP_DIR/extracted17"; then
+              echo "Extracted official sf_17.1 stockfish-android-armv8 binary."
+              exit 0
+            fi
+          fi
+
+          # 2. Secondary fallback: Official Stockfish sf_19 universal arm64 Android binary
+          SF19_URL="https://github.com/official-stockfish/Stockfish/releases/download/sf_19/stockfish-android-arm64-universal.tar.gz"
+          echo "Primary download unavailable; trying official sf_19 arm64 archive..."
+          if curl -fSL --retry 4 --retry-delay 3 "$SF19_URL" -o "$TMP_DIR/sf19.tar.gz"; then
+            mkdir -p "$TMP_DIR/extracted19"
+            if tar -xzf "$TMP_DIR/sf19.tar.gz" -C "$TMP_DIR/extracted19" && extract_aarch64_elf "$TMP_DIR/extracted19"; then
+              echo "Extracted official sf_19 stockfish-android-arm64-universal binary."
+              exit 0
+            fi
+          fi
+
+          # 3. Tertiary fallback: Compile from official-stockfish/Stockfish source using preinstalled Android NDK
+          echo "Release downloads failed; compiling Stockfish armv8 from source with Android NDK..."
+          NDK_ROOT="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-}}"
+          if [ -z "$NDK_ROOT" ] && [ -n "${ANDROID_HOME:-}" ] && [ -d "$ANDROID_HOME/ndk" ]; then
+            NDK_ROOT="$(ls -1d "$ANDROID_HOME/ndk/"* 2>/dev/null | sort -V | tail -n 1 || true)"
+          fi
+          if [ -z "$NDK_ROOT" ] || [ ! -d "$NDK_ROOT" ]; then
+            echo "ERROR: Android NDK not found for fallback compilation." >&2
+            exit 1
+          fi
+
+          NDK_BIN="$NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          CLANGXX="$NDK_BIN/aarch64-linux-android26-clang++"
+          if [ ! -x "$CLANGXX" ]; then
+            CLANGXX="$(ls -1 "$NDK_BIN"/aarch64-linux-android*-clang++ | sort -V | head -n 1)"
+          fi
+
+          git clone --depth 1 --branch sf_17.1 https://github.com/official-stockfish/Stockfish.git "$TMP_DIR/sf-src"
+          make -C "$TMP_DIR/sf-src/src" -j"$(nproc)" build ARCH=armv8 COMP=ndk CXX="$CLANGXX"
+          cp "$TMP_DIR/sf-src/src/stockfish" "$DEST_BIN"
+          chmod +x "$DEST_BIN"
+
+      - name: Verify native Stockfish arm64-v8a ELF executable
+        run: |
+          set -euo pipefail
+          DEST_BIN="android/app/src/main/jniLibs/arm64-v8a/libstockfish.so"
+          if [ ! -f "$DEST_BIN" ]; then
+            echo "ERROR: $DEST_BIN does not exist!" >&2
+            exit 1
+          fi
+          chmod +x "$DEST_BIN"
+          FILE_DESC="$(file "$DEST_BIN")"
+          echo "Verified binary info: $FILE_DESC"
+          if ! echo "$FILE_DESC" | grep -Eq "ELF 64-bit LSB.*ARM aarch64"; then
+            echo "ERROR: $DEST_BIN is not a valid 64-bit ARM aarch64 ELF binary!" >&2
+            exit 1
+          fi
+
+      - name: Compute version metadata
+        id: version
+        run: |
+          set -euo pipefail
+          PATCH="${GITHUB_RUN_NUMBER}"
+          if [ "$PATCH" -le 4 ]; then
+            PATCH=$((PATCH + 4))
+          fi
+          VERSION_CODE=$((10 + PATCH))
+          VERSION_NAME="1.0.${PATCH}"
+          if [ "$VERSION_CODE" -le 14 ]; then
+            echo "ERROR: versionCode ($VERSION_CODE) must be strictly > 14" >&2
+            exit 1
+          fi
+          echo "code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
+          echo "name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
+
+      - name: Decode and verify signing keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "${KEYSTORE_BASE64:-}" ] || [ -z "${KEYSTORE_PASSWORD:-}" ] || [ -z "${KEY_ALIAS:-}" ] || [ -z "${KEY_PASSWORD:-}" ]; then
+            echo "ERROR: Missing required signing secrets." >&2
+            exit 1
+          fi
+          KEYSTORE_PATH="${{ runner.temp }}/chessmind-signing.keystore"
+          printf '%s' "$KEYSTORE_BASE64" | tr -d ' \t\r\n' | base64 -d > "$KEYSTORE_PATH"
+          chmod 600 "$KEYSTORE_PATH"
+          CERT_INFO="$(keytool -list -v -keystore "$KEYSTORE_PATH" -storepass "$KEYSTORE_PASSWORD" -alias "$KEY_ALIAS")"
+          EXPECTED_SHA256="3bb1329339fc8a9ded7c8d2849cb770e27f90a39eb851ad504360784272892f5"
+          if ! echo "$CERT_INFO" | tr -d ':' | tr '[:upper:]' '[:lower:]' | grep -q "$EXPECTED_SHA256"; then
+            echo "ERROR: Decoded keystore certificate SHA-256 mismatch!" >&2
+            exit 1
+          fi
+          echo "Verified signing keystore certificate SHA-256 fingerprint."
+
+      - name: Assemble Signed Android Release APK
+        env:
+          KEYSTORE_FILE: ${{ runner.temp }}/chessmind-signing.keystore
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleRelease -PversionCode=${{ steps.version.outputs.code }} -PversionName=${{ steps.version.outputs.name }}
+
+      - name: Verify libstockfish.so and APK signing certificate
+        run: |
+          set -euo pipefail
+          APK_PATH="android/app/build/outputs/apk/release/app-release.apk"
+          if [ ! -f "$APK_PATH" ]; then
+            echo "ERROR: $APK_PATH was not produced!" >&2
+            exit 1
+          fi
+          unzip -l "$APK_PATH" | grep -E "lib/arm64-v8a/libstockfish\.so"
+
+          APKSIGNER="$(ls -1d "${ANDROID_HOME}/build-tools/"*/apksigner 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [ -z "$APKSIGNER" ] || [ ! -x "$APKSIGNER" ]; then
+            echo "ERROR: apksigner not found in ANDROID_HOME=${ANDROID_HOME:-}" >&2
+            exit 1
+          fi
+          VERIFY_OUT="$("$APKSIGNER" verify --verbose --print-certs "$APK_PATH")"
+          echo "$VERIFY_OUT"
+          EXPECTED_SHA256="3bb1329339fc8a9ded7c8d2849cb770e27f90a39eb851ad504360784272892f5"
+          if ! echo "$VERIFY_OUT" | tr -d ':' | tr '[:upper:]' '[:lower:]' | grep -q "$EXPECTED_SHA256"; then
+            echo "ERROR: APK signing certificate SHA-256 does not match expected fingerprint!" >&2
+            exit 1
+          fi
+
+      - name: Prepare APK files
+        run: |
+          cp android/app/build/outputs/apk/release/app-release.apk ChessMind.apk
+          cp android/app/build/outputs/apk/release/app-release.apk "ChessMind-v${{ steps.version.outputs.name }}.apk"
+
+      - name: Upload ChessMind APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ChessMind-APK
+          path: ChessMind.apk
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="v${{ steps.version.outputs.name }}"
+          APK_FILE="ChessMind-${TAG}.apk"
+          gh release create "$TAG" "$APK_FILE" \
+            --title "ChessMind $TAG" \
+            --notes "Automated signed Android release build #${GITHUB_RUN_NUMBER} (versionCode ${{ steps.version.outputs.code }})" \
+            --latest
+
+      - name: Clean up temporary keystore
+        if: always()
+        run: rm -f "${{ runner.temp }}/chessmind-signing.keystore"
