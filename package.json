@@ -1,7 +1,7 @@
 {
   "name": "chessmind",
   "private": true,
-  "version": "1.0.5",
+  "version": "1.1.0",
   "description": "Offline client-side chess game analyzer, personal opening tree, and tactical trainer powered by Stockfish.",
   "type": "module",
   "scripts": {

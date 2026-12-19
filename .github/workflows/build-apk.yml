@@ -152,14 +152,10 @@ jobs:
         id: version
         run: |
           set -euo pipefail
-          PATCH="${GITHUB_RUN_NUMBER}"
-          if [ "$PATCH" -le 4 ]; then
-            PATCH=$((PATCH + 4))
-          fi
-          VERSION_CODE=$((10 + PATCH))
-          VERSION_NAME="1.0.${PATCH}"
-          if [ "$VERSION_CODE" -le 14 ]; then
-            echo "ERROR: versionCode ($VERSION_CODE) must be strictly > 14" >&2
+          VERSION_CODE=16
+          VERSION_NAME="1.1.0"
+          if [ "$VERSION_CODE" -le 15 ]; then
+            echo "ERROR: versionCode ($VERSION_CODE) must be strictly > 15" >&2
             exit 1
           fi
           echo "code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"

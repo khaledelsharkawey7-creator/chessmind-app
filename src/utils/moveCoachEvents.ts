@@ -701,6 +701,8 @@ export function detectNarrativeMomentum(params: {
   moverMateBefore: number | null;
   moverMateAfter: number | null;
   previousMove?: AnalyzedMove | null;
+  inCheckBefore?: boolean;
+  legalMoveCountBefore?: number | null;
 }): NarrativeMomentumKind | null {
   const {
     classification,
@@ -709,7 +711,18 @@ export function detectNarrativeMomentum(params: {
     moverMateBefore,
     moverMateAfter,
     previousMove,
+    inCheckBefore = false,
+    legalMoveCountBefore = null,
   } = params;
+
+  // Never attach dramatic momentum/killer-move praise to Forced responses
+  if (classification === 'Forced') {
+    return null;
+  }
+  if (legalMoveCountBefore !== null && legalMoveCountBefore <= 1) {
+    return null;
+  }
+
   const cpDrop = moverCpBefore - moverCpAfter;
 
   // 1) Turning Point / Throw: clearly winning (>= +2.0 or forced mate) flipped to equal or worse
@@ -723,6 +736,7 @@ export function detectNarrativeMomentum(params: {
 
   // 2) Great Comeback / Punishment: capitalizing right after opponent's Mistake/Blunder
   if (
+    !inCheckBefore &&
     (classification === 'Great' ||
       classification === 'Best' ||
       classification === 'Excellent' ||
@@ -748,7 +762,9 @@ export function detectNarrativeMomentum(params: {
   }
 
   // 4) Relentless Winning Pressure: maintaining or deepening a decisive advantage (>= +3.0)
+  //    Never fire on restricted check escapes (e.g. Kg8 vs Ke8) so we don't call a routine king escape a "killer move"!
   if (
+    !(inCheckBefore && legalMoveCountBefore !== null && legalMoveCountBefore <= 3) &&
     (classification === 'Great' ||
       classification === 'Best' ||
       classification === 'Excellent') &&

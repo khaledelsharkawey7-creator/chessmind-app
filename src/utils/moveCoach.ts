@@ -37,6 +37,9 @@ import {
   RecurringWeaknessMotif,
 } from './playerCoachProfile';
 import {
+  detectOnlySoundGreatMove,
+} from './greatMove';
+import {
   detectBatteryOrFileSeizure,
   detectEscapeOrCounterplay,
   detectKingShelterPawnStorm,
@@ -74,6 +77,7 @@ export type CoachReasonCategory =
   | 'out_of_book'
   | 'book'
   | 'forced'
+  | 'great_only_move'
   | 'maroczy_bind'
   | 'isolated_queens_pawn'
   | 'opposite_side_castling_storm'
@@ -2064,21 +2068,88 @@ export function evaluateMoveCoach(params: {
     }
   }
 
+  const chessBefore = safeLoadChess(move.fenBefore);
+  const chessAfter = safeLoadChess(move.fenAfter);
+  const parsedPlayed = parseUci(move.uci);
+  const legalMovesBeforeCount = chessBefore ? chessBefore.moves().length : null;
+  const wasInCheckBefore = chessBefore ? chessBefore.inCheck() : false;
+
+  const isStrictlyForcedMove =
+    !isError &&
+    (move.classification === 'Forced' ||
+      move.isForced === true ||
+      legalMovesBeforeCount === 1);
+
+  const onlySoundGreatCheck =
+    !isError &&
+    !isStrictlyForcedMove &&
+    !isBookInGamePrefix &&
+    move.classification !== 'Book'
+      ? detectOnlySoundGreatMove({
+          fenBefore: move.fenBefore,
+          playedUci: move.uci,
+          classification: move.classification,
+          isTheory: move.isTheory,
+          isForced: move.isForced,
+          moverColor,
+          bestMoveUci: move.bestMoveUci,
+          secondBestMoveUci: move.secondBestMoveUci,
+          secondBestCp: move.secondBestCp,
+          secondBestMate: move.secondBestMate,
+          moverCpBefore,
+          moverCpAfter,
+          moverMateBefore,
+          moverMateAfter,
+          winLoss: move.winLoss,
+          prevMoveUci: previousMove?.uci ?? null,
+          prevMoveWasCapture:
+            previousMove
+              ? previousMove.moveKind === 'capture' || previousMove.san.includes('x')
+              : undefined,
+        })
+      : {
+          isForced: isStrictlyForcedMove,
+          isOnlySoundGreat: false,
+          reason: null,
+          inCheck: wasInCheckBefore,
+          legalMoveCount: legalMovesBeforeCount,
+          cpGap: null,
+        };
+
+  const isOnlySoundGreatMove =
+    !isError &&
+    !isStrictlyForcedMove &&
+    onlySoundGreatCheck.isOnlySoundGreat;
+
   // Detect "Missed Opportunity" badge when a Mistake/Blunder squandered a clear winning chance or forced mate
   const isMissedOpportunity =
     (move.classification === 'Mistake' || move.classification === 'Blunder') &&
     ((moverMateBefore !== null && moverMateBefore > 0 && (moverMateAfter === null || moverMateAfter <= 0)) ||
       (moverCpBefore >= 220 && moverCpAfter <= 90 && cpSwingAgainstMover >= 180));
 
-  const badgeType: CoachBadgeType = isMissedOpportunity
+  const rawMoveClassStr = String(move.classification || '').trim().toLowerCase();
+  const safeClassification: MoveClassification =
+    rawMoveClassStr === 'onlymove' ||
+    rawMoveClassStr === 'only_move' ||
+    rawMoveClassStr === 'only move'
+      ? 'Great'
+      : move.classification in dict.badges
+      ? move.classification
+      : 'Good';
+
+  const badgeType: CoachBadgeType = isStrictlyForcedMove
+    ? 'Forced'
+    : isOnlySoundGreatMove
+    ? 'Great'
+    : isMissedOpportunity
     ? 'MissedOpportunity'
     : isBookInGamePrefix &&
-      (move.classification === 'Good' ||
-        move.classification === 'Excellent' ||
-        move.classification === 'Book')
+      (safeClassification === 'Good' ||
+        safeClassification === 'Excellent' ||
+        safeClassification === 'Book')
     ? 'Book'
-    : move.classification;
-  const badgeMeta = dict.badges[badgeType];
+    : safeClassification;
+  const badgeMeta = dict.badges[badgeType] ?? dict.badges.Good;
 
   const replyPv = (
     params.replyPvUci && params.replyPvUci.length > 0
@@ -2189,10 +2260,6 @@ export function evaluateMoveCoach(params: {
     };
   };
 
-  const chessBefore = safeLoadChess(move.fenBefore);
-  const chessAfter = safeLoadChess(move.fenAfter);
-  const parsedPlayed = parseUci(move.uci);
-
   // =========================================================================
   // PRIORITY 1: Checkmate & Mate Threats
   // =========================================================================
@@ -2210,7 +2277,13 @@ export function evaluateMoveCoach(params: {
     );
   }
 
-  if (moverMateAfter !== null && moverMateAfter > 0 && !isError) {
+  if (
+    moverMateAfter !== null &&
+    moverMateAfter > 0 &&
+    !isError &&
+    !isStrictlyForcedMove &&
+    !(isOnlySoundGreatMove && wasInCheckBefore)
+  ) {
     const arN = formatMoveCountAr(moverMateAfter);
     const enN = formatMoveCountEn(moverMateAfter);
     return buildResult(
@@ -2223,6 +2296,96 @@ export function evaluateMoveCoach(params: {
         neutralAr: `نقلة حاسمة من ${sideName} تفرض كش مات في ${arN}.`,
         neutralEn: `Forcing move by ${sideName} that delivers checkmate in ${enN}.`,
       })
+    );
+  }
+
+  // =========================================================================
+  // PRIORITY 1.1: Strictly Forced Move (1 Legal Move) & Great Only Sound Move
+  // Handled BEFORE tactical/positional/narrative praise so forced & only-sound
+  // king/check escapes NEVER receive exaggerated offensive phrasing like "killer move".
+  // =========================================================================
+  if (badgeType === 'Forced') {
+    return buildResult(
+      'forced',
+      pickCopy({
+        userAr: 'النقلة القانونية الوحيدة المتاحة في هذا الموقف.',
+        userEn: 'The only legal move in this position.',
+        opponentAr: 'النقلة القانونية الوحيدة المتاحة للخصم في هذا الموقف.',
+        opponentEn: "Your opponent's only legal move in this position.",
+        neutralAr: `النقلة القانونية الوحيدة المتاحة لـ${sideName} في هذا الموقف.`,
+        neutralEn: `The only legal move available for ${sideName} in this position.`,
+      })
+    );
+  }
+
+  if (
+    badgeType === 'Great' &&
+    !move.greatMoveSpecial &&
+    (onlySoundGreatCheck.reason === 'check_escape_only_sound' ||
+      onlySoundGreatCheck.reason === 'defensive_only_sound' ||
+      wasInCheckBefore)
+  ) {
+    const isPreservingAdvantage =
+      moverCpAfter >= 120 || (moverMateAfter !== null && moverMateAfter > 0);
+
+    if (onlySoundGreatCheck.reason === 'check_escape_only_sound' || wasInCheckBefore) {
+      return buildResult(
+        'great_only_move',
+        isPreservingAdvantage
+          ? pickCopy({
+              userAr:
+                'نقلة رائعة — النقلة الوحيدة السليمة التي تحافظ على التفوق وأمان ملكك عند الخروج من الكش، بينما تؤدي البدائل الأخرى إلى تراجع حاد.',
+              userEn:
+                'Great move — the only sound check escape that preserves your advantage and king safety, while alternatives drop sharply.',
+              opponentAr:
+                'نقلة رائعة من الخصم — النقلة الوحيدة السليمة للخروج من الكش والحفاظ على تفوقه وأمان ملكه.',
+              opponentEn:
+                'Great move by your opponent — the only sound check escape preserving their advantage and king safety.',
+              neutralAr: `نقلة رائعة من ${sideName} — النقلة الوحيدة السليمة للخروج من الكش والحفاظ على التفوق وأمان الملك.`,
+              neutralEn: `Great move by ${sideName} — the only sound check escape preserving the advantage and king safety.`,
+            })
+          : pickCopy({
+              userAr:
+                'نقلة رائعة — النقلة الوحيدة السليمة للخروج من الكش؛ تحافظ على توازن الموقف وأمان ملكك بينما تسقط البدائل الأخرى.',
+              userEn:
+                'Great move — the only sound check escape, keeping your king safe and holding the balance while every alternative collapses.',
+              opponentAr:
+                'نقلة رائعة من الخصم — النقلة الوحيدة السليمة للخروج من الكش والحفاظ على أمان ملكه وتوازن الموقف.',
+              opponentEn:
+                'Great move by your opponent — the only sound check escape to keep their king safe and hold the position.',
+              neutralAr: `نقلة رائعة من ${sideName} — النقلة الوحيدة السليمة للخروج من الكش والحفاظ على أمان الملك وتوازن الموقف.`,
+              neutralEn: `Great move by ${sideName} — the only sound check escape keeping the king safe and holding the evaluation.`,
+            })
+      );
+    }
+
+    return buildResult(
+      'great_only_move',
+      isPreservingAdvantage
+        ? pickCopy({
+            userAr:
+              'نقلة رائعة — النقلة الوحيدة السليمة التي تحافظ على التفوق وأمان ملكك في هذا الموقف الحرج، بينما تتراجع البدائل الأخرى بشدة.',
+            userEn:
+              'Great move — the only sound move in a critical position, preserving your advantage and king safety while alternatives drop sharply.',
+            opponentAr:
+              'نقلة رائعة من الخصم — النقلة الوحيدة السليمة التي تحافظ على تفوقه وأمان ملكه في هذه اللحظة الحرجة.',
+            opponentEn:
+              'Great move by your opponent — the only sound resource preserving their advantage and king safety.',
+            neutralAr: `نقلة رائعة من ${sideName} — النقلة الوحيدة السليمة التي تحافظ على التفوق وأمان الملك.`,
+            neutralEn: `Great move by ${sideName} — the only sound move preserving the advantage and king safety.`,
+          })
+        : pickCopy({
+            userAr:
+              'نقلة رائعة — النقلة الوحيدة السليمة في هذا الموقف الحرج؛ تحافظ على توازن الموقف وأمان ملكك بينما تؤدي البدائل الأخرى إلى تراجع حاد.',
+            userEn:
+              'Great move — the only sound resource in a critical position, keeping your king safe and holding the evaluation while alternatives drop sharply.',
+            opponentAr:
+              'نقلة رائعة من الخصم — النقلة الوحيدة السليمة للحفاظ على أمان ملكه وتماسك موقفه في هذه اللحظة الحرجة.',
+            opponentEn:
+              'Great move by your opponent — the only sound resource to keep their king safe and hold the position.',
+            neutralAr: `نقلة رائعة من ${sideName} — النقلة الوحيدة السليمة للحفاظ على أمان الملك وتوازن الموقف.`,
+            neutralEn: `Great move by ${sideName} — the only sound move keeping the king safe and holding the balance.`,
+          })
     );
   }
 
@@ -3760,12 +3923,14 @@ export function evaluateMoveCoach(params: {
   // PRIORITY 4.95: Game Narrative & Momentum Awareness (Emotional Arc)
   // =========================================================================
   const narrativeMomentum = detectNarrativeMomentum({
-    classification: move.classification,
+    classification: badgeType === 'MissedOpportunity' ? move.classification : badgeType,
     moverCpBefore,
     moverCpAfter,
     moverMateBefore,
     moverMateAfter,
     previousMove,
+    inCheckBefore: wasInCheckBefore,
+    legalMoveCountBefore: legalMovesBeforeCount,
   });
   if (narrativeMomentum) {
     return buildResult(
@@ -3828,6 +3993,25 @@ export function evaluateMoveCoach(params: {
   }
 
   if (move.classification === 'Best') {
+    // Calm check-escape copy when escaping check with <= 3 legal moves (never exaggerated killer-move prose)
+    if (wasInCheckBefore && legalMovesBeforeCount !== null && legalMovesBeforeCount <= 3) {
+      return buildResult(
+        'fallback',
+        pickCopy({
+          userAr:
+            'خروج سليم وهادئ من الكش يحافظ على أمان ملكك وتماسك موقفك.',
+          userEn:
+            'Clean, calm check escape keeping your king safe and your position intact.',
+          opponentAr:
+            'خروج سليم من الكش يحافظ به الخصم على أمان ملكه.',
+          opponentEn:
+            'Clean check escape by your opponent keeping their king safe.',
+          neutralAr: `خروج سليم من الكش لـ${sideName} يحافظ على أمان الملك وتماسك الموقف.`,
+          neutralEn: `Clean check escape by ${sideName}, keeping the king safe and position intact.`,
+        })
+      );
+    }
+
     if (moverCpAfter >= 150) {
       return buildResult(
         'fallback',

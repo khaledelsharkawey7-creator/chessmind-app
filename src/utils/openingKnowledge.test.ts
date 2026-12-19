@@ -549,8 +549,27 @@ describe('Progressive 3-Level Opening Branch Tracking & Breadcrumbs', () => {
   });
 
   it('auto-announces rare ECO sub-variations on their exact defining ply when deeper than curated matches', () => {
-    // Rare ECO line: "Caro-Kann Defense: Breyer Variation" (1.e4 c6 2.d3 d5 3.Nd2 e5)
-    const rareMoves = playSequenceToMoves(['e4', 'c6', 'd3', 'd5', 'Nd2', 'e5'], {
+    // 1) Bundled offline ECO DB now recognizes "Caro-Kann Defense: Breyer Variation" (1.e4 c6 2.d3) natively on ply 3!
+    const breyerMoves = playSequenceToMoves(['e4', 'c6', 'd3', 'd5', 'Nd2', 'e5'], {
+      1: { classification: 'Book', isTheory: true },
+      2: { classification: 'Book', isTheory: true },
+      3: { classification: 'Book', isTheory: true },
+      4: { classification: 'Book', isTheory: true },
+      5: { classification: 'Good', isTheory: false },
+      6: { classification: 'Good', isTheory: false },
+    });
+    const breyerTimeline = buildProgressiveOpeningTimeline({
+      moves: breyerMoves,
+      openingName: 'Caro-Kann Defense: Breyer Variation',
+    });
+    assert.equal(breyerTimeline.get(2)?.opening.entryId, 'caro_kann_defense');
+    const breyerHit = breyerTimeline.get(3);
+    assert.ok(breyerHit, 'Expected bundled offline ECO DB to announce Breyer Variation on ply 3');
+    assert.equal(breyerHit.source, 'lichess_db');
+    assert.match(breyerHit.opening.name.en, /Breyer Variation/i);
+
+    // 2) For an uncovered custom/rare sub-variation not in the offline ECO DB, the eco_auto safety net fires on ply 4
+    const rareMoves = playSequenceToMoves(['e4', 'c6', 'a3', 'd5', 'Nc3', 'e5'], {
       1: { classification: 'Book', isTheory: true },
       2: { classification: 'Book', isTheory: true },
       3: { classification: 'Book', isTheory: true },
@@ -560,7 +579,7 @@ describe('Progressive 3-Level Opening Branch Tracking & Breadcrumbs', () => {
     });
     const timeline = buildProgressiveOpeningTimeline({
       moves: rareMoves,
-      openingName: 'Caro-Kann Defense: Breyer Variation',
+      openingName: 'Caro-Kann Defense: Rare Club Variation',
     });
 
     assert.equal(timeline.get(2)?.opening.entryId, 'caro_kann_defense');
@@ -568,10 +587,10 @@ describe('Progressive 3-Level Opening Branch Tracking & Breadcrumbs', () => {
     assert.ok(ecoEntry, 'Expected deepest-prefix ECO auto-announcement on ply 4');
     assert.equal(ecoEntry.source, 'eco_auto');
     assert.equal(ecoEntry.opening.isEcoFallback, true);
-    assert.match(ecoEntry.opening.name.en, /Breyer Variation/i);
+    assert.match(ecoEntry.opening.name.en, /Rare Club Variation/i);
     assert.equal(
       formatOpeningBreadcrumb(ecoEntry.opening.breadcrumb, 'en'),
-      'Caro-Kann Defense › Breyer Variation'
+      'Caro-Kann Defense › Rare Club Variation'
     );
 
     const coachEn = evaluateMoveCoach({
@@ -580,11 +599,11 @@ describe('Progressive 3-Level Opening Branch Tracking & Breadcrumbs', () => {
       evalPerspectiveColor: 'black',
       language: 'en',
       gameMoves: rareMoves,
-      openingName: 'Caro-Kann Defense: Breyer Variation',
+      openingName: 'Caro-Kann Defense: Rare Club Variation',
       progressiveOpeningTimeline: timeline,
     });
     assert.equal(coachEn.reasonCategory, 'opening_personality');
-    assert.match(coachEn.openingInsight?.breadcrumbText || '', /Caro-Kann Defense › Breyer Variation/);
+    assert.match(coachEn.openingInsight?.breadcrumbText || '', /Caro-Kann Defense › Rare Club Variation/);
     assert.equal(ARABIC_RE.test(coachEn.explanation), false);
   });
 });

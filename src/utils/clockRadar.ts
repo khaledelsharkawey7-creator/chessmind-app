@@ -1,6 +1,7 @@
 import { AnalyzedGame, AnalyzedMove, AppLanguage } from '../types/chess';
 import {
   getLegalMoveCountFromFen,
+  isObviousCheckEscapeForTimeFilter,
   isTrivialCheckEscape,
   isTrivialEqualRecapture,
 } from './greatMove';
@@ -413,6 +414,34 @@ function isMoveErroneousForTimePressure(move: AnalyzedMove): boolean {
   );
 }
 
+/**
+ * Strict exclusion check for `Unhurried Good Move` (`نقلة مدروسة`):
+ * Excludes any position that does not require genuine multi-option deliberation:
+ * 1. Opening book / theory moves (`Book` / `isTheory`).
+ * 2. Strictly forced moves (1 legal move, `Forced`, or `isForced`).
+ * 3. Obvious check escapes with <= 2 legal moves (e.g., `Kg8` vs losing `Ke8`) or
+ *    functionally forced check escapes where all other legal moves are suicidal blocks.
+ * 4. Obvious / forced equal recaptures on the square the opponent just captured on.
+ */
+export function isExcludedFromUnhurriedGoodMove(
+  move: AnalyzedMove,
+  prevMove?: AnalyzedMove | null
+): boolean {
+  if (isEasyOrForcedMoveExcludedFromTimeBars(move, prevMove)) {
+    return true;
+  }
+  if (
+    move.fenBefore &&
+    isObviousCheckEscapeForTimeFilter({
+      fenBefore: move.fenBefore,
+      playedUci: move.uci,
+    })
+  ) {
+    return true;
+  }
+  return false;
+}
+
 function isMoveAccurateForDeepThink(move: AnalyzedMove): boolean {
   if (
     move.classification === 'Great' ||
@@ -462,6 +491,7 @@ export function evaluateMoveTimeContext(params: {
   const isAr = language === 'ar';
   const badges = CLOCK_RADAR_I18N[language].badges;
   const isExcludedEasyOrForced = isEasyOrForcedMoveExcludedFromTimeBars(move, prevMove);
+  const isExcludedUnhurried = isExcludedFromUnhurriedGoodMove(move, prevMove);
 
   // 1. Rush Mistake (excludes easy, forced, book, and obvious recapture moves)
   const rushThresholdSec = getRushMistakeMaxSeconds(effectiveBaseTimeSec);
@@ -506,10 +536,10 @@ export function evaluateMoveTimeContext(params: {
     };
   }
 
-  // 3. Unhurried Good Move / Deep Think Payoff (excludes easy, forced, book, and obvious recapture moves)
+  // 3. Unhurried Good Move / Deep Think Payoff (strictly excludes Forced, <=2-option check escapes, book, and obvious recaptures)
   const unhurriedMinSec = getUnhurriedGoodMinSeconds(effectiveBaseTimeSec);
   if (
-    !isExcludedEasyOrForced &&
+    !isExcludedUnhurried &&
     isMoveAccurateForDeepThink(move) &&
     spent !== null &&
     Number.isFinite(spent) &&

@@ -65,7 +65,7 @@ export interface PositionCacheAdapter {
 
 const PER_PLY_SAFETY_TIMEOUT_MS = 4500;
 const PASS2_MULTIPV_TIMEOUT_MS = 2200;
-const PASS2_MAX_CANDIDATES_PER_GAME = 12;
+const PASS2_MAX_CANDIDATES_PER_GAME = 20;
 const POST_STOP_HARD_RESOLVE_MS = 750;
 const WORKER_INIT_TIMEOUT_MS = 8000;
 
@@ -1127,6 +1127,7 @@ export class StockfishWasmService {
       let prevWhiteMate: number | null = null;
       let prevWhiteWin = LILA_INITIAL_WHITE_WIN_PERCENT;
 
+      const priorityCheckCandidates: number[] = [];
       const candidateIndices: number[] = [];
 
       for (let i = 0; i < total; i++) {
@@ -1183,7 +1184,19 @@ export class StockfishWasmService {
               prevMoveWasCapture: prevMeta?.wasCapture,
             })
           ) {
-            candidateIndices.push(i);
+            // Prioritize non-trivial check escapes (e.g. 25... Kg8 vs Ke8) so late-game
+            // only-sound check escapes are never cut off by the Pass-2 candidate budget
+            let isCheckEscape = false;
+            try {
+              isCheckEscape = new Chess(meta.fenBefore).inCheck();
+            } catch {
+              isCheckEscape = false;
+            }
+            if (isCheckEscape) {
+              priorityCheckCandidates.push(i);
+            } else {
+              candidateIndices.push(i);
+            }
           }
         }
 
@@ -1194,7 +1207,10 @@ export class StockfishWasmService {
 
       // Run fast MultiPV=2 at a lightweight capped depth strictly on qualifying Best candidates
       const pass2Depth = resolvePass2MultiPvDepth(params.depth);
-      const boundedCandidates = candidateIndices.slice(0, PASS2_MAX_CANDIDATES_PER_GAME);
+      const boundedCandidates = [
+        ...priorityCheckCandidates,
+        ...candidateIndices,
+      ].slice(0, PASS2_MAX_CANDIDATES_PER_GAME);
 
       for (const idx of boundedCandidates) {
         await params.checkPaused();

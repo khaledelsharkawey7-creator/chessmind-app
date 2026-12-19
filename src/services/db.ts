@@ -1,4 +1,67 @@
-import { AnalyzedGame, AppLanguage, TrainingPuzzle } from '../types/chess';
+import {
+  AnalyzedGame,
+  AppLanguage,
+  MoveClassification,
+  TrainingPuzzle,
+} from '../types/chess';
+
+const VALID_CLASSIFICATIONS: Readonly<Record<string, MoveClassification>> = {
+  book: 'Book',
+  forced: 'Forced',
+  great: 'Great',
+  great_move: 'Great',
+  'great move': 'Great',
+  // Legacy v1 classification merged into Great (!) per Chess.com standard
+  onlymove: 'Great',
+  only_move: 'Great',
+  'only move': 'Great',
+  best: 'Best',
+  excellent: 'Excellent',
+  good: 'Good',
+  inaccuracy: 'Inaccuracy',
+  mistake: 'Mistake',
+  blunder: 'Blunder',
+};
+
+/**
+ * Safely normalizes any stored/imported move classification (including legacy `'OnlyMove'`)
+ * into a valid `MoveClassification` so UI style maps never encounter `undefined`.
+ */
+export function normalizeStoredMoveClassification(
+  raw: unknown
+): MoveClassification {
+  if (typeof raw !== 'string') return 'Good';
+  const key = raw.trim().toLowerCase();
+  return VALID_CLASSIFICATIONS[key] ?? 'Good';
+}
+
+export function normalizeLegacyAnalyzedGame(game: AnalyzedGame): {
+  game: AnalyzedGame;
+  migrated: boolean;
+} {
+  if (!game || !Array.isArray(game.moves)) {
+    return { game, migrated: false };
+  }
+  let migrated = false;
+  const normalizedMoves = game.moves.map((m) => {
+    const fixed = normalizeStoredMoveClassification(m?.classification);
+    if (m && m.classification !== fixed) {
+      migrated = true;
+      return { ...m, classification: fixed };
+    }
+    return m;
+  });
+  if (!migrated) {
+    return { game, migrated: false };
+  }
+  return {
+    game: {
+      ...game,
+      moves: normalizedMoves,
+    },
+    migrated: true,
+  };
+}
 
 const DB_NAME = 'lichess_personal_analyzer_db';
 const DB_VERSION = 2;
@@ -66,8 +129,18 @@ export async function getAllGamesFromDb(): Promise<AnalyzedGame[]> {
       const store = tx.objectStore('games');
       const req = store.getAll();
       req.onsuccess = () => {
-        const list = (req.result || []) as AnalyzedGame[];
+        const rawList = (req.result || []) as AnalyzedGame[];
+        const migratedToPersist: AnalyzedGame[] = [];
+        const list = rawList.map((g) => {
+          const { game, migrated } = normalizeLegacyAnalyzedGame(g);
+          if (migrated) migratedToPersist.push(game);
+          return game;
+        });
         list.sort((a, b) => b.createdAt - a.createdAt);
+        // Heal legacy records in IndexedDB silently in the background
+        if (migratedToPersist.length > 0) {
+          void saveGamesBatchToDb(migratedToPersist).catch(() => {});
+        }
         resolve(list);
       };
       req.onerror = () => reject(req.error);
@@ -319,7 +392,10 @@ export function validateAndMergeBackupData(
       } else {
         addedGames++;
       }
-      gamesMap.set(incomingGame.gameId, incomingGame as AnalyzedGame);
+      const { game: normalizedIncoming } = normalizeLegacyAnalyzedGame(
+        incomingGame as AnalyzedGame
+      );
+      gamesMap.set(normalizedIncoming.gameId, normalizedIncoming);
     }
 
     const puzzlesMap = new Map<string, TrainingPuzzle>();

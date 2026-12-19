@@ -43,6 +43,9 @@ interface ChessBoardProps {
   flashSquare?: string | null;
   className?: string;
   language?: 'ar' | 'en';
+  /** Optional previous-ply FEN where it was the opponent's turn, enabling instant What-If moving of opponent pieces */
+  allowOpponentMoveFromFen?: string;
+  onOpponentMove?: (uci: string, san: string) => void;
   explorerControl?: {
     active: boolean;
     onToggle: () => void;
@@ -116,6 +119,8 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
   flashSquare = null,
   className = '',
   language = 'ar',
+  allowOpponentMoveFromFen,
+  onOpponentMove,
   explorerControl,
 }) => {
   const isArBoard = language === 'ar';
@@ -248,10 +253,47 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
     return { boardMap: map, checkedKingSquare: kingCheckSq };
   }, [chessInstance]);
 
+  const opponentChessInstance = useMemo(() => {
+    if (!allowOpponentMoveFromFen || !onOpponentMove) return null;
+    try {
+      const opp = new Chess(allowOpponentMoveFromFen);
+      return opp.turn() !== chessInstance.turn() ? opp : null;
+    } catch {
+      return null;
+    }
+  }, [allowOpponentMoveFromFen, onOpponentMove, chessInstance]);
+
+  const isOpponentMovablePiece = useCallback(
+    (targetSq: string): boolean => {
+      if (!opponentChessInstance) return false;
+      const piece = boardMap.get(targetSq);
+      const oppTurn = opponentChessInstance.turn();
+      if (!piece || !piece.startsWith(oppTurn)) return false;
+      try {
+        const curCell = chessInstance.get(targetSq as Square);
+        const oppCell = opponentChessInstance.get(targetSq as Square);
+        if (!curCell || !oppCell || curCell.type !== oppCell.type || curCell.color !== oppCell.color) {
+          return false;
+        }
+        return opponentChessInstance.moves({ square: targetSq as Square }).length > 0;
+      } catch {
+        return false;
+      }
+    },
+    [opponentChessInstance, boardMap, chessInstance]
+  );
+
   const legalTargetsForSelected = useMemo(() => {
     const activeSq = selectedSquare || draggedFrom;
     if (!interactive || drawMode || !activeSq) return new Set<string>();
     try {
+      if (isOpponentMovablePiece(activeSq) && opponentChessInstance) {
+        const oppMoves = opponentChessInstance.moves({
+          square: activeSq as Square,
+          verbose: true,
+        });
+        return new Set(oppMoves.map((m) => m.to));
+      }
       const moves = chessInstance.moves({
         square: activeSq as Square,
         verbose: true,
@@ -260,7 +302,15 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
     } catch {
       return new Set<string>();
     }
-  }, [chessInstance, selectedSquare, draggedFrom, interactive, drawMode]);
+  }, [
+    chessInstance,
+    opponentChessInstance,
+    isOpponentMovablePiece,
+    selectedSquare,
+    draggedFrom,
+    interactive,
+    drawMode,
+  ]);
 
   const clientPointToSquare = useCallback(
     (clientX: number, clientY: number): string | null => {
@@ -302,7 +352,57 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
       promotionPiece?: string,
       opts?: { viaDrag?: boolean }
     ) => {
-      if (!interactive || drawMode || !onMove || fromSq === toSq) return false;
+      if (!interactive || drawMode || fromSq === toSq) return false;
+
+      // Instant opponent What-If move from previous opponent-turn FEN (when enabled)
+      if (
+        opponentChessInstance &&
+        allowOpponentMoveFromFen &&
+        onOpponentMove &&
+        isOpponentMovablePiece(fromSq)
+      ) {
+        try {
+          const oppLegalMoves = opponentChessInstance.moves({
+            square: fromSq as Square,
+            verbose: true,
+          });
+          const oppMatching = oppLegalMoves.filter((m) => m.to === toSq);
+          if (oppMatching.length === 0) return false;
+          const oppNeedsPromo = oppMatching.some((m) => m.promotion);
+          const tempOpp = new Chess(allowOpponentMoveFromFen);
+          const oppResult = tempOpp.move({
+            from: fromSq as Square,
+            to: toSq as Square,
+            promotion: promotionPiece || (oppNeedsPromo ? 'q' : undefined),
+          });
+          if (oppResult) {
+            setSelectedSquare(null);
+            setDraggedFrom(null);
+            setTouchDragGhost(null);
+            setPendingPromotion(null);
+            const uci = `${oppResult.from}${oppResult.to}${oppResult.promotion || ''}`;
+            lastDragDropUciRef.current = opts?.viaDrag ? uci : null;
+            playChessMoveSound(
+              {
+                san: oppResult.san,
+                isCapture: Boolean(oppResult.captured),
+                isCastle:
+                  oppResult.flags.includes('k') || oppResult.flags.includes('q'),
+                isCheck: tempOpp.inCheck(),
+                isGameOver: tempOpp.isGameOver(),
+              },
+              { triggerHaptic: true }
+            );
+            onOpponentMove(uci, oppResult.san);
+            return true;
+          }
+        } catch {
+          return false;
+        }
+        return false;
+      }
+
+      if (!onMove) return false;
       try {
         const legalMoves = chessInstance.moves({
           square: fromSq as Square,
@@ -354,7 +454,18 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
       }
       return false;
     },
-    [interactive, drawMode, onMove, chessInstance, fen, setSelectedSquare]
+    [
+      interactive,
+      drawMode,
+      onMove,
+      chessInstance,
+      fen,
+      setSelectedSquare,
+      opponentChessInstance,
+      allowOpponentMoveFromFen,
+      onOpponentMove,
+      isOpponentMovablePiece,
+    ]
   );
 
   // Refs for native non-passive touch listeners (ensures touch-action: pan-y scroll works smoothly
@@ -383,6 +494,7 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
     selectedArrowColor,
     boardMap,
     turnPrefix: chessInstance.turn(),
+    isOpponentMovablePiece,
     clientPointToSquare,
     commitUserArrow,
     tryExecuteMove,
@@ -396,6 +508,7 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
     selectedArrowColor,
     boardMap,
     turnPrefix: chessInstance.turn(),
+    isOpponentMovablePiece,
     clientPointToSquare,
     commitUserArrow,
     tryExecuteMove,
@@ -430,9 +543,13 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
         return;
       }
 
-      // Case 2: Interactive board & user touched a piece belonging to the side to move
+      // Case 2: Interactive board & user touched a movable piece (side to move OR optional opponent What-If piece)
       const piece = deps.boardMap.get(sq);
-      if (deps.interactive && piece && piece.startsWith(deps.turnPrefix)) {
+      if (
+        deps.interactive &&
+        piece &&
+        (piece.startsWith(deps.turnPrefix) || deps.isOpponentMovablePiece(sq))
+      ) {
         touchSessionRef.current = {
           mode: 'piece',
           from: sq,
@@ -658,12 +775,16 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
     const canSelectFriendlyPiece = (targetSq: string): boolean => {
       const piece = boardMap.get(targetSq);
       const turnPrefix = chessInstance.turn();
-      if (!piece || !piece.startsWith(turnPrefix)) return false;
-      try {
-        return chessInstance.moves({ square: targetSq as Square }).length > 0;
-      } catch {
-        return false;
+      if (piece && piece.startsWith(turnPrefix)) {
+        try {
+          if (chessInstance.moves({ square: targetSq as Square }).length > 0) {
+            return true;
+          }
+        } catch {
+          // ignore
+        }
       }
+      return isOpponentMovablePiece(targetSq);
     };
 
     if (selectedSquare) {
@@ -1123,6 +1244,8 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
                             ? 'cm-great-badge-pop bg-[#0284C7] text-white ring-white/90 text-[11px]'
                             : moveBadge === 'best'
                             ? 'bg-[#2E7D32] text-white ring-white/85'
+                            : moveBadge === 'forced'
+                            ? 'bg-[#64748B] text-white ring-white/85'
                             : moveBadge === 'book'
                             ? 'bg-[#6D5A47] text-[#FAF8F2] ring-white/85'
                             : moveBadge === 'inaccuracy'
@@ -1144,6 +1267,8 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
                             '!'
                           ) : moveBadge === 'best' ? (
                             <Star className="w-2.5 h-2.5 fill-current stroke-none" />
+                          ) : moveBadge === 'forced' ? (
+                            '□'
                           ) : moveBadge === 'book' ? (
                             <BookOpen className="w-2.5 h-2.5 stroke-[2.5]" />
                           ) : moveBadge === 'inaccuracy' ? (

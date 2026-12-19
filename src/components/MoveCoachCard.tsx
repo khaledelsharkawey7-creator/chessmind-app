@@ -160,7 +160,7 @@ export const MoveCoachCard: React.FC<MoveCoachCardProps> = ({
       data-testid="move-coach-card"
       data-badge-type={coachResult.badgeType}
       className={`w-full max-w-[540px] mx-auto lg:max-w-none shrink-0 rounded-lg border border-s-[3px] bg-[var(--cm-card-elevated)] overflow-hidden shadow-sm transition-colors ${
-        CARD_START_BORDER_MAP[coachResult.badgeType]
+        CARD_START_BORDER_MAP[coachResult.badgeType] ?? CARD_START_BORDER_MAP.Good
       } ${
         previewLine
           ? 'border-[var(--accent-border)] ring-1 ring-[var(--accent-border)]'
@@ -198,7 +198,7 @@ export const MoveCoachCard: React.FC<MoveCoachCardProps> = ({
             <span
               data-testid="coach-classification-badge"
               className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] font-bold whitespace-nowrap ${
-                BADGE_STYLE_MAP[coachResult.badgeType]
+                BADGE_STYLE_MAP[coachResult.badgeType] ?? BADGE_STYLE_MAP.Good
               }`}
             >
               <span aria-hidden="true">{coachResult.badgeSymbol}</span>

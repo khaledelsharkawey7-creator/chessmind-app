@@ -14,6 +14,7 @@ import {
   FileUp,
   GitBranch,
   Globe,
+  GraduationCap,
   Layers,
   Menu,
   Moon,
@@ -125,6 +126,7 @@ import {
 } from './components/AnalyticsTabsViews';
 import { ExplorerBoardView } from './components/ExplorerBoardView';
 import { PersonalOpeningTreeView } from './components/PersonalOpeningTreeView';
+import { OpeningsTrainerView } from './components/OpeningsTrainerView';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { ChessPieceSvg } from './components/ChessPiecesSvg';
 import { AnalysisPerformancePanel } from './components/AnalysisPerformancePanel';
@@ -143,6 +145,7 @@ import { buildPlayerCoachProfile } from './utils/playerCoachProfile';
 
 type MainTab =
   | 'overview'
+  | 'openings_trainer'
   | 'openings'
   | 'opening_tree'
   | 'mistakes'
@@ -2211,6 +2214,7 @@ export default function App() {
     icon: React.FC<{ className?: string }>;
   }> = [
     { id: 'overview', labelAr: 'نظرة عامة', labelEn: 'Overview', icon: BarChart3 },
+    { id: 'openings_trainer', labelAr: 'تعليم الافتتاحيات', labelEn: 'Openings Trainer', icon: GraduationCap },
     { id: 'openings', labelAr: 'الافتتاحيات', labelEn: 'Openings', icon: BookOpen },
     { id: 'opening_tree', labelAr: 'شجرة افتتاحياتك', labelEn: 'Opening Tree', icon: GitBranch },
     { id: 'mistakes', labelAr: 'الأخطاء', labelEn: 'Mistakes', icon: ShieldAlert },
@@ -2222,7 +2226,8 @@ export default function App() {
   const showStatisticalScopeBar =
     !isFetchPanelOpen &&
     !selectedGameForAnalysis &&
-    activeTab !== 'explorer';
+    activeTab !== 'explorer' &&
+    activeTab !== 'openings_trainer';
 
   const isDesktopBoardWorkspace =
     Boolean(selectedGameForAnalysis) ||
@@ -3702,6 +3707,17 @@ export default function App() {
                 </div>
               )}
             </div>
+          )}
+
+          {/* ===================================================================== */}
+          {/* 1B. OPENINGS TRAINER TAB (تعليم الافتتاحيات التفاعلي)                */}
+          {/* ===================================================================== */}
+          {activeTab === 'openings_trainer' && (
+            <OpeningsTrainerView
+              language={language}
+              isBatchAnalyzing={isAnalyzing}
+              games={games}
+            />
           )}
 
           {/* ===================================================================== */}

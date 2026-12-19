@@ -116,6 +116,10 @@ export function mapClassificationToSummaryBucket(
     case 'great':
     case 'great_move':
     case 'great move':
+    // Legacy v1 classification merged into Great (!)
+    case 'onlymove':
+    case 'only_move':
+    case 'only move':
       return 'great';
     case 'best':
       return 'best';

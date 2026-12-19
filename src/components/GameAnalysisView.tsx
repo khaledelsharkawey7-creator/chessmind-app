@@ -167,6 +167,18 @@ const CLASSIFICATION_STYLES: Record<
   },
 };
 
+function getClassificationStyle(classification: MoveClassification | string | undefined) {
+  if (!classification) return CLASSIFICATION_STYLES.Good;
+  if (classification in CLASSIFICATION_STYLES) {
+    return CLASSIFICATION_STYLES[classification as MoveClassification];
+  }
+  const lower = String(classification).trim().toLowerCase();
+  if (lower === 'onlymove' || lower === 'only_move' || lower === 'only move') {
+    return CLASSIFICATION_STYLES.Great;
+  }
+  return CLASSIFICATION_STYLES.Good;
+}
+
 export const GameAnalysisView: React.FC<GameAnalysisViewProps> = ({
   game,
   initialPly,
@@ -1321,21 +1333,25 @@ export const GameAnalysisView: React.FC<GameAnalysisViewProps> = ({
 
   // On-board move classification badge (strictly hidden in Retry Mode, Explorer Mode, and Preview Mode)
   const isAntiSpoilerActive = isRetryActive || inlineExplorer.isActive || Boolean(previewLine);
-  const onBoardMoveBadge = useMemo(
-    () =>
-      resolveOnBoardBadgeKind({
-        classification: currentMove?.classification,
-        isBookMove: coachResult?.badgeType === 'Book' || currentMove?.classification === 'Book',
-        greatMoveSpecial: currentMove?.greatMoveSpecial ?? null,
-        isAntiSpoilerActive,
-      }),
-    [
-      currentMove?.classification,
-      currentMove?.greatMoveSpecial,
-      coachResult?.badgeType,
+  const onBoardMoveBadge = useMemo(() => {
+    const resolvedClassification: MoveClassification | undefined =
+      coachResult?.badgeType === 'Forced'
+        ? 'Forced'
+        : coachResult?.badgeType === 'Great'
+        ? 'Great'
+        : currentMove?.classification;
+    return resolveOnBoardBadgeKind({
+      classification: resolvedClassification,
+      isBookMove: coachResult?.badgeType === 'Book' || currentMove?.classification === 'Book',
+      greatMoveSpecial: currentMove?.greatMoveSpecial ?? null,
       isAntiSpoilerActive,
-    ]
-  );
+    });
+  }, [
+    currentMove?.classification,
+    currentMove?.greatMoveSpecial,
+    coachResult?.badgeType,
+    isAntiSpoilerActive,
+  ]);
 
   return (
     <div className="cm-view-enter w-full flex-1 min-h-0 flex flex-col bg-[var(--cm-bg)] text-[var(--cm-text)] lg:overflow-hidden">
@@ -2047,7 +2063,9 @@ export const GameAnalysisView: React.FC<GameAnalysisViewProps> = ({
 
                     {/* White move */}
                     <div className="col-span-5 p-1">
-                      {pair.white && (
+                      {pair.white && (() => {
+                        const whiteStyle = getClassificationStyle(pair.white.classification);
+                        return (
                         <button
                           ref={currentPly === pair.white.ply ? activeMoveBtnRef : undefined}
                           type="button"
@@ -2056,19 +2074,15 @@ export const GameAnalysisView: React.FC<GameAnalysisViewProps> = ({
                           className={`cm-press w-full text-start px-2 py-1.5 rounded flex items-center justify-between gap-1 ${
                             currentPly === pair.white.ply
                               ? 'ring-1 ring-[var(--accent)] bg-[var(--accent-soft)] font-bold'
-                              : CLASSIFICATION_STYLES[pair.white.classification].bgClass
+                              : whiteStyle.bgClass
                           }`}
                         >
                           <span
                             dir="ltr"
-                            className={`font-mono truncate ${
-                              CLASSIFICATION_STYLES[pair.white.classification].textClass
-                            }`}
+                            className={`font-mono truncate ${whiteStyle.textClass}`}
                           >
                             {pair.white.san}
-                            {CLASSIFICATION_STYLES[pair.white.classification].symbol
-                              ? ` ${CLASSIFICATION_STYLES[pair.white.classification].symbol}`
-                              : ''}
+                            {whiteStyle.symbol ? ` ${whiteStyle.symbol}` : ''}
                           </span>
                           <span
                             dir="ltr"
@@ -2088,12 +2102,15 @@ export const GameAnalysisView: React.FC<GameAnalysisViewProps> = ({
                             </span>
                           </span>
                         </button>
-                      )}
+                        );
+                      })()}
                     </div>
 
                     {/* Black move */}
                     <div className="col-span-5 p-1">
-                      {pair.black && (
+                      {pair.black && (() => {
+                        const blackStyle = getClassificationStyle(pair.black.classification);
+                        return (
                         <button
                           ref={currentPly === pair.black.ply ? activeMoveBtnRef : undefined}
                           type="button"
@@ -2102,19 +2119,15 @@ export const GameAnalysisView: React.FC<GameAnalysisViewProps> = ({
                           className={`cm-press w-full text-start px-2 py-1.5 rounded flex items-center justify-between gap-1 ${
                             currentPly === pair.black.ply
                               ? 'ring-1 ring-[var(--accent)] bg-[var(--accent-soft)] font-bold'
-                              : CLASSIFICATION_STYLES[pair.black.classification].bgClass
+                              : blackStyle.bgClass
                           }`}
                         >
                           <span
                             dir="ltr"
-                            className={`font-mono truncate ${
-                              CLASSIFICATION_STYLES[pair.black.classification].textClass
-                            }`}
+                            className={`font-mono truncate ${blackStyle.textClass}`}
                           >
                             {pair.black.san}
-                            {CLASSIFICATION_STYLES[pair.black.classification].symbol
-                              ? ` ${CLASSIFICATION_STYLES[pair.black.classification].symbol}`
-                              : ''}
+                            {blackStyle.symbol ? ` ${blackStyle.symbol}` : ''}
                           </span>
                           <span
                             dir="ltr"
@@ -2134,7 +2147,8 @@ export const GameAnalysisView: React.FC<GameAnalysisViewProps> = ({
                             </span>
                           </span>
                         </button>
-                      )}
+                        );
+                      })()}
                     </div>
                   </div>
                 );

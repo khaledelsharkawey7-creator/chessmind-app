@@ -375,6 +375,46 @@ test('evaluateGreatMoveQualification enforces distinct PV2, chess.js legal moves
     moverWinSecondBest: 52,
   });
   assert.equal(playedSecond.isGreat, false);
+
+  // Chess.com standard: Only-sound check escape while already winning (-3.5 / +350 mover cp -> 78.4%)
+  // where 2nd-best drops >= 1.5 pawns (+180 cp -> 66.1%, winGap 12.3% < 18%) -> STILL Great (!)
+  const winningOnlyCheckEscape = evaluateGreatMoveQualification({
+    isTheory: false,
+    isForced: false,
+    legalMoveCountBefore: 2,
+    isTrivialRecapture: false,
+    fenBefore: '5k2/3Npppp/8/8/8/8/5PPP/4R1K1 b - - 0 25',
+    playedUci: 'f8g8',
+    bestMoveUci: 'f8g8',
+    secondBestMoveUci: 'f8e8',
+    winLoss: 0,
+    moverWinBest: 78.4,
+    moverWinSecondBest: 66.1,
+    moverBestCp: 350,
+    moverSecondBestCp: 180,
+  });
+  assert.equal(winningOnlyCheckEscape.isGreat, true);
+  assert.equal(winningOnlyCheckEscape.isOnlySoundMove, true);
+  assert.equal(winningOnlyCheckEscape.onlySoundMoveReason, 'check_escape_only_sound');
+
+  // Critical non-check position while already winning (+350 cp -> 78.4%) where 2nd-best drops >= 2.0 pawns (+130 cp -> 61.8%) -> Great (!)
+  const winningCriticalOnlyMove = evaluateGreatMoveQualification({
+    isTheory: false,
+    isForced: false,
+    legalMoveCountBefore: 18,
+    isTrivialRecapture: false,
+    fenBefore: 'r1bq1rk1/ppp2ppp/2np1n2/2b1p3/2B1P3/2NP1N2/PPP2PPP/R1BQ1RK1 w - - 0 7',
+    playedUci: 'c1g5',
+    bestMoveUci: 'c1g5',
+    secondBestMoveUci: 'c1e3',
+    winLoss: 0,
+    moverWinBest: 78.4,
+    moverWinSecondBest: 61.8,
+    moverBestCp: 350,
+    moverSecondBestCp: 130,
+  });
+  assert.equal(winningCriticalOnlyMove.isGreat, true);
+  assert.equal(winningCriticalOnlyMove.isOnlySoundMove, true);
 });
 
 test('detectGreatMoveSpecialMoment detects Greek Gift bishop sacrifice, queen sacrifice, forced mate, and ignores pawn moves', () => {

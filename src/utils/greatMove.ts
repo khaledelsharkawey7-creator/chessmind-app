@@ -6,6 +6,12 @@ export type GreatMoveSpecialKind = 'sacrifice' | 'mate';
 /** Minimum win-probability gap (percentage points) over the 2nd-best move to earn `Great Move (!)` */
 export const GREAT_MOVE_MIN_WIN_GAP = 18;
 
+/** Minimum MultiPV #2 centipawn drop (>= 1.5 pawns) for an only-sound check escape to earn `Great Move (!)` */
+export const GREAT_MOVE_CHECK_ESCAPE_MIN_CP_GAP = 150;
+
+/** Minimum MultiPV #2 centipawn drop (>= 2.0 pawns) for a critical only-sound move to earn `Great Move (!)` */
+export const GREAT_MOVE_CRITICAL_MIN_CP_GAP = 200;
+
 /** If even the 2nd-best move already has >= 90% win probability, the game is already decided */
 export const GREAT_MOVE_MAX_SECOND_BEST_WIN = 90;
 
@@ -327,23 +333,36 @@ export interface GreatMoveQualificationInput {
   winLoss: number;
   moverWinBest: number;
   moverWinSecondBest: number | null | undefined;
+  /** Optional MultiPV #1 / #2 centipawns & mates from the mover's perspective */
+  moverBestCp?: number | null;
+  moverBestMate?: number | null;
+  moverSecondBestCp?: number | null;
+  moverSecondBestMate?: number | null;
 }
 
 export interface GreatMoveQualificationResult {
   isGreat: boolean;
   winGap: number | null;
+  cpGap?: number | null;
+  isOnlySoundMove?: boolean;
+  onlySoundMoveReason?: OnlySoundMoveReason | null;
 }
 
 /**
- * Evaluates whether a move qualifies for `Great Move (!)` using the two-pass `MultiPV=2` gap:
+ * Evaluates whether a move qualifies for `Great Move (!)` using the two-pass `MultiPV=2` gap
+ * (Chess.com standard, unifying tactical single-best moves AND critical only-sound moves):
  * 1. Outside book, not forced (`legalMoves.length > 1` verified via chess.js), not an obvious recapture,
- *    and not a trivial check escape with only 1 safe legal move.
+ *    and not a trivial check escape with only suicidal blocking alternatives.
  * 2. Requires a real, distinct 2nd PV move (`secondBestMoveUci`) returned by Stockfish `MultiPV=2`
  *    (never treats a missing 2nd PV line as a losing alternative).
  * 3. Matches engine best move (or near-zero win-probability loss <= 1.5%) and is NOT the 2nd-best move.
- * 4. Major win-probability gap (`>= 18%`) between the best move and the 2nd-best move.
- * 5. Position is NOT already completely won even with the 2nd-best move (`secondBestWinPct < 90%`).
- * 6. Best move keeps real winning or fighting chances (`moverWinBest >= 25%`).
+ * 4. Position is NOT already completely won even with the 2nd-best move (`secondBestWinPct < 90%`),
+ *    and best move keeps real winning or fighting chances (`moverWinBest >= 25%`).
+ * 5. Qualifies via EITHER:
+ *    - Major win-probability gap (`>= 18%`) over MultiPV #2, OR
+ *    - Only sound check escape: in check with MultiPV #2 dropping by `>= 1.5` pawns (`>= 150` cp)
+ *      or allowing forced mate (even when the mover is already ahead, e.g. `-3.5`), OR
+ *    - Critical only sound move: MultiPV #2 drops by `>= 2.0` pawns (`>= 200` cp) or allows forced mate.
  */
 export function evaluateGreatMoveQualification(
   input: GreatMoveQualificationInput
@@ -364,11 +383,31 @@ export function evaluateGreatMoveQualification(
   const best = input.bestMoveUci?.trim().toLowerCase();
   const secondBest = input.secondBestMoveUci?.trim().toLowerCase();
 
+  let inCheckBefore = false;
+  let playedPieceType: string | null = null;
+  let playedWasCapture = false;
+
   // Strictly verify legalMoves.length > 1 and trivial check escape via chess.js when fenBefore is provided
   if (input.fenBefore) {
-    const verifiedLegalCount = getLegalMoveCountFromFen(input.fenBefore);
-    if (verifiedLegalCount !== null && verifiedLegalCount <= 1) {
-      return { isGreat: false, winGap: null };
+    try {
+      const chess = new Chess(input.fenBefore);
+      const legalMoves = chess.moves({ verbose: true });
+      if (legalMoves.length <= 1) {
+        return { isGreat: false, winGap: null };
+      }
+      inCheckBefore = chess.inCheck();
+      const matched = legalMoves.find(
+        (m) => `${m.from}${m.to}${m.promotion || ''}`.toLowerCase() === played
+      );
+      if (matched) {
+        playedPieceType = matched.piece;
+        playedWasCapture = Boolean(matched.captured);
+      }
+    } catch {
+      const verifiedLegalCount = getLegalMoveCountFromFen(input.fenBefore);
+      if (verifiedLegalCount !== null && verifiedLegalCount <= 1) {
+        return { isGreat: false, winGap: null };
+      }
     }
     if (isTrivialCheckEscape({ fenBefore: input.fenBefore, playedUci: played })) {
       return { isGreat: false, winGap: null };
@@ -404,19 +443,57 @@ export function evaluateGreatMoveQualification(
 
   const winGap = Number((input.moverWinBest - input.moverWinSecondBest).toFixed(1));
 
-  if (input.moverWinSecondBest >= GREAT_MOVE_MAX_SECOND_BEST_WIN) {
-    return { isGreat: false, winGap };
+  // Compute mover-perspective MultiPV #1 vs #2 centipawn/mate gap when supplied
+  const pv1 = toNormalizedMoverCp(input.moverBestCp, input.moverBestMate, 1);
+  const pv2 = toNormalizedMoverCp(input.moverSecondBestCp, input.moverSecondBestMate, 1);
+  const cpGap = pv1.cp !== null && pv2.cp !== null ? pv1.cp - pv2.cp : null;
+  const secondAllowsCatastrophicMate =
+    pv2.mate !== null && pv2.mate < 0 && !(pv1.mate !== null && pv1.mate < 0);
+
+  if (input.moverWinSecondBest >= GREAT_MOVE_MAX_SECOND_BEST_WIN && !secondAllowsCatastrophicMate) {
+    return { isGreat: false, winGap, cpGap };
   }
 
   if (input.moverWinBest < GREAT_MOVE_MIN_BEST_WIN) {
-    return { isGreat: false, winGap };
+    return { isGreat: false, winGap, cpGap };
   }
 
-  if (winGap < GREAT_MOVE_MIN_WIN_GAP) {
-    return { isGreat: false, winGap };
+  const meetsCheckEscapeCpGap =
+    inCheckBefore &&
+    (secondAllowsCatastrophicMate ||
+      (cpGap !== null && cpGap >= GREAT_MOVE_CHECK_ESCAPE_MIN_CP_GAP));
+
+  const meetsCriticalCpGap =
+    !inCheckBefore &&
+    (secondAllowsCatastrophicMate ||
+      (cpGap !== null && cpGap >= GREAT_MOVE_CRITICAL_MIN_CP_GAP));
+
+  const meetsStandardWinGap = winGap >= GREAT_MOVE_MIN_WIN_GAP;
+
+  if (!meetsStandardWinGap && !meetsCheckEscapeCpGap && !meetsCriticalCpGap) {
+    return { isGreat: false, winGap, cpGap };
   }
 
-  return { isGreat: true, winGap };
+  let onlySoundMoveReason: OnlySoundMoveReason | null = null;
+  if (inCheckBefore) {
+    onlySoundMoveReason = 'check_escape_only_sound';
+  } else if (
+    meetsCriticalCpGap &&
+    (playedPieceType === 'k' ||
+      (pv1.cp !== null && pv1.cp <= 50 && !playedWasCapture))
+  ) {
+    onlySoundMoveReason = 'defensive_only_sound';
+  } else if (meetsCriticalCpGap) {
+    onlySoundMoveReason = 'critical_only_sound';
+  }
+
+  return {
+    isGreat: true,
+    winGap,
+    cpGap,
+    isOnlySoundMove: Boolean(onlySoundMoveReason),
+    onlySoundMoveReason,
+  };
 }
 
 /**
@@ -525,4 +602,324 @@ export function resolvePass2MultiPvDepth(baseDepth: number): number {
   const safe = Number.isFinite(baseDepth) ? Math.round(baseDepth) : 14;
   if (safe <= 10) return Math.max(8, safe);
   return Math.max(10, Math.min(12, safe - 2));
+}
+
+export type OnlySoundMoveReason =
+  | 'single_legal_move'
+  | 'check_escape_only_sound'
+  | 'defensive_only_sound'
+  | 'critical_only_sound';
+
+export interface OnlySoundMoveDetectionInput {
+  fenBefore: string;
+  playedUci: string;
+  classification?: MoveClassification;
+  isTheory?: boolean;
+  isForced?: boolean;
+  moverColor?: 'w' | 'b' | 'white' | 'black';
+  bestMoveUci?: string;
+  secondBestMoveUci?: string;
+  /** Best eval from White's perspective (or mover's perspective if `evalsAreMoverPerspective` is true) */
+  bestEvalCp?: number | null;
+  bestEvalMate?: number | null;
+  secondBestCp?: number | null;
+  secondBestMate?: number | null;
+  /** Set true if bestEvalCp/secondBestCp are already from the mover's perspective */
+  evalsAreMoverPerspective?: boolean;
+  moverCpBefore?: number | null;
+  moverCpAfter?: number | null;
+  moverMateBefore?: number | null;
+  moverMateAfter?: number | null;
+  winLoss?: number | null;
+  prevMoveUci?: string | null;
+  prevMoveWasCapture?: boolean;
+}
+
+export interface OnlySoundMoveResult {
+  isForced: boolean;
+  /** True when the move is the only sound option with a verified MultiPV #2 drop (qualifies as `Great`) */
+  isOnlySoundGreat: boolean;
+  reason: OnlySoundMoveReason | null;
+  inCheck: boolean;
+  legalMoveCount: number | null;
+  cpGap: number | null;
+}
+
+function toNormalizedMoverCp(
+  cp: number | null | undefined,
+  mate: number | null | undefined,
+  sign: 1 | -1
+): { cp: number | null; mate: number | null } {
+  if (mate !== null && mate !== undefined && Number.isFinite(mate) && mate !== 0) {
+    const moverMate = mate * sign;
+    return { cp: moverMate > 0 ? 10000 : -10000, mate: moverMate };
+  }
+  if (cp !== null && cp !== undefined && Number.isFinite(cp)) {
+    return { cp: cp * sign, mate: null };
+  }
+  return { cp: null, mate: null };
+}
+
+/**
+ * Checks whether a position is an obvious check escape (<= 2 legal moves while in check,
+ * or 1 legal move, or functionally forced check escape with only suicidal blocks)
+ * that should NOT be awarded `Unhurried Good Move` credit.
+ */
+export function isObviousCheckEscapeForTimeFilter(params: {
+  fenBefore: string;
+  playedUci?: string;
+}): boolean {
+  if (!params.fenBefore) return false;
+  try {
+    const chess = new Chess(params.fenBefore);
+    const legalMoves = chess.moves();
+    if (legalMoves.length <= 1) return true;
+    if (!chess.inCheck()) return false;
+    if (legalMoves.length <= 2) return true;
+    if (params.playedUci && params.playedUci.length >= 4) {
+      return isTrivialCheckEscape({
+        fenBefore: params.fenBefore,
+        playedUci: params.playedUci,
+      });
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Distinguishes:
+ * 1. Truly `Forced` moves (strictly 1 legal move verified via `chess.js`),
+ * 2. Only-sound-move `Great` (`!`) moves (legalMoves.length > 1, not a trivial recapture,
+ *    not a functionally forced suicidal-block check escape, with a distinct MultiPV #2 dropping
+ *    by >= 1.5 pawns in a check escape or >= 2.0 pawns in a critical position, or allowing mate).
+ */
+export function detectOnlySoundGreatMove(
+  input: OnlySoundMoveDetectionInput
+): OnlySoundMoveResult {
+  const empty: OnlySoundMoveResult = {
+    isForced: Boolean(input.isForced || input.classification === 'Forced'),
+    isOnlySoundGreat: false,
+    reason: input.isForced || input.classification === 'Forced' ? 'single_legal_move' : null,
+    inCheck: false,
+    legalMoveCount: null,
+    cpGap: null,
+  };
+
+  if (input.isTheory || input.classification === 'Book') {
+    return { ...empty, isForced: false, reason: null };
+  }
+
+  let chess: Chess | null = null;
+  try {
+    chess = input.fenBefore ? new Chess(input.fenBefore) : null;
+  } catch {
+    chess = null;
+  }
+
+  if (!chess) {
+    return empty;
+  }
+
+  const legalMoves = chess.moves({ verbose: true });
+  const legalMoveCount = legalMoves.length;
+  const inCheck = chess.inCheck();
+
+  // 1. Strictly 1 legal move -> always Forced (never Great / Best)
+  if (legalMoveCount === 1 || input.isForced || input.classification === 'Forced') {
+    return {
+      isForced: true,
+      isOnlySoundGreat: false,
+      reason: 'single_legal_move',
+      inCheck,
+      legalMoveCount,
+      cpGap: null,
+    };
+  }
+
+  const isErrorClass =
+    input.classification === 'Inaccuracy' ||
+    input.classification === 'Mistake' ||
+    input.classification === 'Blunder';
+  if (isErrorClass) {
+    return {
+      isForced: false,
+      isOnlySoundGreat: false,
+      reason: null,
+      inCheck,
+      legalMoveCount,
+      cpGap: null,
+    };
+  }
+
+  const normalizedPlayed = (input.playedUci || '').trim().toLowerCase();
+  const normalizedBest = (input.bestMoveUci || '').trim().toLowerCase();
+  const normalizedSecond = (input.secondBestMoveUci || '').trim().toLowerCase();
+
+  const playedMoveObj = legalMoves.find(
+    (m) => `${m.from}${m.to}${m.promotion || ''}`.toLowerCase() === normalizedPlayed
+  );
+
+  const matchedBest = Boolean(
+    normalizedPlayed && normalizedBest && normalizedPlayed === normalizedBest
+  );
+  const safeWinLoss =
+    input.winLoss !== null && input.winLoss !== undefined && Number.isFinite(input.winLoss)
+      ? Math.max(0, input.winLoss)
+      : 0;
+  const maintainsPosition =
+    matchedBest ||
+    input.classification === 'Great' ||
+    input.classification === 'Best' ||
+    safeWinLoss <= 1.5;
+
+  if (!maintainsPosition) {
+    return {
+      isForced: false,
+      isOnlySoundGreat: false,
+      reason: null,
+      inCheck,
+      legalMoveCount,
+      cpGap: null,
+    };
+  }
+
+  // Obvious equal recaptures & suicidal-block check escapes never qualify as Great (!)
+  const trivialRecapture = isTrivialEqualRecapture({
+    fenBefore: input.fenBefore,
+    playedUci: normalizedPlayed,
+    prevMoveUci: input.prevMoveUci,
+    prevMoveWasCapture: input.prevMoveWasCapture,
+  });
+  if (trivialRecapture) {
+    return {
+      isForced: false,
+      isOnlySoundGreat: false,
+      reason: null,
+      inCheck,
+      legalMoveCount,
+      cpGap: null,
+    };
+  }
+
+  const trivialCheck = isTrivialCheckEscape({
+    fenBefore: input.fenBefore,
+    playedUci: normalizedPlayed,
+  });
+  if (trivialCheck) {
+    return {
+      isForced: false,
+      isOnlySoundGreat: false,
+      reason: null,
+      inCheck,
+      legalMoveCount,
+      cpGap: null,
+    };
+  }
+
+  const moverTurn: 'w' | 'b' =
+    input.moverColor === 'b' || input.moverColor === 'black'
+      ? 'b'
+      : input.moverColor === 'w' || input.moverColor === 'white'
+      ? 'w'
+      : chess.turn();
+  const evalSign: 1 | -1 = input.evalsAreMoverPerspective
+    ? 1
+    : moverTurn === 'w'
+    ? 1
+    : -1;
+
+  // Strictly require a distinct MultiPV #2 alternative for Great qualification
+  const hasDistinctSecond =
+    Boolean(normalizedSecond) &&
+    normalizedSecond.length >= 4 &&
+    normalizedSecond !== normalizedPlayed &&
+    (!normalizedBest || normalizedSecond !== normalizedBest) &&
+    ((input.secondBestCp !== undefined && input.secondBestCp !== null) ||
+      (input.secondBestMate !== undefined && input.secondBestMate !== null));
+
+  let cpGap: number | null = null;
+  let secondAllowsCatastrophicMate = false;
+  let pv1MoverCp: number | null = null;
+  let pv2MoverCp: number | null = null;
+
+  if (hasDistinctSecond) {
+    const pv1 =
+      input.bestEvalCp !== undefined || input.bestEvalMate !== undefined
+        ? toNormalizedMoverCp(input.bestEvalCp, input.bestEvalMate, evalSign)
+        : toNormalizedMoverCp(input.moverCpAfter, input.moverMateAfter, 1);
+    const pv2 = toNormalizedMoverCp(input.secondBestCp, input.secondBestMate, evalSign);
+
+    pv1MoverCp = pv1.cp;
+    pv2MoverCp = pv2.cp;
+
+    if (pv2.mate !== null && pv2.mate < 0 && !(pv1.mate !== null && pv1.mate < 0)) {
+      secondAllowsCatastrophicMate = true;
+    }
+    if (pv1.cp !== null && pv2.cp !== null) {
+      cpGap = pv1.cp - pv2.cp;
+    }
+  }
+
+  // Never award Great in dead-lost positions (worse than ~-3.0 pawns) or where even 2nd-best is completely winning (~+6.0+)
+  const isBestDeadLost = pv1MoverCp !== null && pv1MoverCp < -290;
+  const isSecondStillTriviallyWon =
+    !secondAllowsCatastrophicMate && pv2MoverCp !== null && pv2MoverCp >= 600;
+
+  if (hasDistinctSecond && !isBestDeadLost && !isSecondStillTriviallyWon) {
+    // Check escape with >= 1.5 pawn MultiPV #2 drop (or mate against) -> Great (!)
+    if (inCheck && (secondAllowsCatastrophicMate || (cpGap !== null && cpGap >= GREAT_MOVE_CHECK_ESCAPE_MIN_CP_GAP))) {
+      return {
+        isForced: false,
+        isOnlySoundGreat: true,
+        reason: 'check_escape_only_sound',
+        inCheck: true,
+        legalMoveCount,
+        cpGap,
+      };
+    }
+
+    // Critical non-check position with >= 2.0 pawn MultiPV #2 drop (or mate against) -> Great (!)
+    if (!inCheck && (secondAllowsCatastrophicMate || (cpGap !== null && cpGap >= GREAT_MOVE_CRITICAL_MIN_CP_GAP))) {
+      const isKingMove = playedMoveObj?.piece === 'k';
+      const isDefensiveContext =
+        isKingMove ||
+        (input.moverCpBefore !== null &&
+          input.moverCpBefore !== undefined &&
+          Number.isFinite(input.moverCpBefore) &&
+          input.moverCpBefore <= 50 &&
+          !playedMoveObj?.captured);
+
+      return {
+        isForced: false,
+        isOnlySoundGreat: true,
+        reason: isDefensiveContext ? 'defensive_only_sound' : 'critical_only_sound',
+        inCheck: false,
+        legalMoveCount,
+        cpGap,
+      };
+    }
+  }
+
+  // If the move is already classified as Great in check, flag its reason for calm coach phrasing
+  if (input.classification === 'Great' && inCheck) {
+    return {
+      isForced: false,
+      isOnlySoundGreat: true,
+      reason: 'check_escape_only_sound',
+      inCheck: true,
+      legalMoveCount,
+      cpGap,
+    };
+  }
+
+  return {
+    isForced: false,
+    isOnlySoundGreat: false,
+    reason: null,
+    inCheck,
+    legalMoveCount,
+    cpGap,
+  };
 }

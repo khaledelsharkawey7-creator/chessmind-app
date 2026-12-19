@@ -1,5 +1,9 @@
 import { getMetaValue, saveMetaValue } from '../services/db';
 import { normalizeOpeningSan } from './openingPersonality';
+import {
+  ECO_DATABASE_COUNT,
+  getOfflineEcoDatabase,
+} from '../data/openings/ecoDatabase';
 
 export interface LichessOpeningRecord {
   eco: string;
@@ -16,7 +20,7 @@ export interface LichessOpeningMatch {
 
 export interface LichessOpeningsDbStatus {
   ready: boolean;
-  source: 'seed' | 'indexeddb' | 'network';
+  source: 'bundled' | 'seed' | 'indexeddb' | 'network';
   count: number;
   version: number;
 }
@@ -271,8 +275,17 @@ export class LichessOpeningTrie {
   }
 }
 
-function buildSeedTrie(): LichessOpeningTrie {
+function buildBundledOfflineTrie(): LichessOpeningTrie {
   const trie = new LichessOpeningTrie();
+  const ecoDb = getOfflineEcoDatabase();
+  for (let i = 0; i < ecoDb.records.length; i++) {
+    const rec = ecoDb.records[i];
+    trie.insert({
+      eco: rec.eco,
+      name: rec.name,
+      moves: rec.moves,
+    });
+  }
   for (const [eco, name, pgn] of BUILTIN_LICHESS_SEED_ROWS) {
     const moves = parseLichessPgnToSanTokens(pgn);
     if (moves.length > 0) {
@@ -282,12 +295,23 @@ function buildSeedTrie(): LichessOpeningTrie {
   return trie;
 }
 
-// Singleton runtime state
-let activeTrie: LichessOpeningTrie = buildSeedTrie();
-let dbSource: 'seed' | 'indexeddb' | 'network' = 'seed';
-let dbVersion = 0;
+function buildSeedTrie(): LichessOpeningTrie {
+  return buildBundledOfflineTrie();
+}
+
+// Singleton runtime state (lazy-initialized from bundled 3,800+ offline ECO DB)
+let activeTrie: LichessOpeningTrie | null = null;
+let dbSource: 'bundled' | 'seed' | 'indexeddb' | 'network' = 'bundled';
+let dbVersion = 1;
 let initPromise: Promise<LichessOpeningsDbStatus> | null = null;
 const listeners = new Set<() => void>();
+
+function ensureActiveTrie(): LichessOpeningTrie {
+  if (!activeTrie) {
+    activeTrie = buildBundledOfflineTrie();
+  }
+  return activeTrie;
+}
 
 function notifyListeners(): void {
   dbVersion++;
@@ -301,16 +325,46 @@ function notifyListeners(): void {
 }
 
 export function getLichessOpeningsTrie(): LichessOpeningTrie {
-  return activeTrie;
+  return ensureActiveTrie();
 }
 
 export function getLichessOpeningsDbStatus(): LichessOpeningsDbStatus {
   return {
-    ready: dbSource !== 'seed',
+    ready: true,
     source: dbSource,
-    count: activeTrie.size,
+    count: activeTrie ? activeTrie.size : ECO_DATABASE_COUNT,
     version: dbVersion,
   };
+}
+
+/**
+ * Transposition-proof offline ECO lookup combining move-sequence prefix trie AND
+ * O(1) precomputed FEN-position hash lookup across all 3,800+ bundled ECO lines.
+ */
+export function lookupOfflineEcoOpening(params: {
+  movesSan?: readonly string[];
+  fenHistory?: readonly string[];
+  currentFen?: string;
+}): LichessOpeningMatch | null {
+  const ecoDb = getOfflineEcoDatabase();
+  const ecoHit = ecoDb.lookupBestByMovesOrFen(params);
+  const trieHit =
+    params.movesSan && params.movesSan.length > 0
+      ? ensureActiveTrie().lookupDeepestPrefix(params.movesSan)
+      : null;
+
+  if (trieHit && (!ecoHit || trieHit.plyDepth > ecoHit.plyDepth)) {
+    return trieHit;
+  }
+  if (ecoHit) {
+    return {
+      eco: ecoHit.eco,
+      name: ecoHit.name,
+      moves: ecoHit.moves,
+      plyDepth: ecoHit.plyDepth,
+    };
+  }
+  return trieHit;
 }
 
 export function subscribeLichessOpeningsDb(listener: () => void): () => void {
@@ -326,7 +380,7 @@ export function subscribeLichessOpeningsDb(listener: () => void): () => void {
  */
 export function hydrateLichessOpeningsFromRecords(
   records: readonly LichessOpeningRecord[],
-  source: 'seed' | 'indexeddb' | 'network' = 'network'
+  source: 'bundled' | 'seed' | 'indexeddb' | 'network' = 'network'
 ): LichessOpeningsDbStatus {
   const nextTrie = buildSeedTrie();
   for (let i = 0; i < records.length; i++) {
@@ -339,11 +393,11 @@ export function hydrateLichessOpeningsFromRecords(
 }
 
 /**
- * Resets the runtime singleton to the built-in seed (for unit testing).
+ * Resets the runtime singleton to the built-in bundled offline ECO database (for unit testing).
  */
 export function resetLichessOpeningsDbForTest(): void {
-  activeTrie = buildSeedTrie();
-  dbSource = 'seed';
+  activeTrie = null;
+  dbSource = 'bundled';
   initPromise = null;
   notifyListeners();
 }
@@ -378,7 +432,12 @@ export function initLichessOpeningsDb(options?: {
   fetchFn?: typeof fetch;
   urls?: readonly string[];
 }): Promise<LichessOpeningsDbStatus> {
-  if (dbSource !== 'seed') {
+  // Bundled complete offline ECO library (3,800+ lines) is always ready immediately with zero network dependency
+  if (!options?.fetchFn && !options?.urls) {
+    ensureActiveTrie();
+    return Promise.resolve(getLichessOpeningsDbStatus());
+  }
+  if (dbSource === 'network' || dbSource === 'indexeddb') {
     return Promise.resolve(getLichessOpeningsDbStatus());
   }
   if (initPromise) {

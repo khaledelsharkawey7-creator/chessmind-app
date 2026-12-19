@@ -362,11 +362,13 @@ export function buildAnalyzedGame(
       moverMateAfter,
     });
 
-    // Two-Pass Great Move (!) promotion strictly from non-book, non-forced, non-trivial Best moves
+    // Two-Pass Great Move (!) classification (including Only Sound Move check escapes & critical holds)
     let greatMoveWinGap: number | undefined = undefined;
     let greatMoveSpecial: GreatMoveSpecialKind | null = null;
     if (
       classification === 'Best' &&
+      !isForced &&
+      !isTheory &&
       hasValidSecondBestMove &&
       secondBestWinPct !== undefined
     ) {
@@ -380,6 +382,8 @@ export function buildAnalyzedGame(
 
       // Prefer PV1 from the same MultiPV=2 search when available so PV1 vs PV2 gap has zero cross-depth noise
       let moverWinBest = moverWinAfter;
+      let moverBestCp: number | null = moverCpAfter;
+      let moverBestMate: number | null = moverMateAfter;
       if (
         rawEvalAfter.bestEvalCp !== undefined ||
         rawEvalAfter.bestEvalMate !== undefined
@@ -389,7 +393,28 @@ export function buildAnalyzedGame(
           rawEvalAfter.bestEvalMate
         );
         moverWinBest = vm.color === 'white' ? bestWhiteWin : 100 - bestWhiteWin;
+        moverBestCp =
+          rawEvalAfter.bestEvalCp !== undefined && rawEvalAfter.bestEvalCp !== null
+            ? rawEvalAfter.bestEvalCp * moverSign
+            : moverCpAfter;
+        moverBestMate =
+          rawEvalAfter.bestEvalMate !== undefined &&
+          rawEvalAfter.bestEvalMate !== null &&
+          rawEvalAfter.bestEvalMate !== 0
+            ? rawEvalAfter.bestEvalMate * moverSign
+            : null;
       }
+
+      const moverSecondBestCp =
+        rawEvalAfter.secondBestCp !== undefined && rawEvalAfter.secondBestCp !== null
+          ? rawEvalAfter.secondBestCp * moverSign
+          : null;
+      const moverSecondBestMate =
+        rawEvalAfter.secondBestMate !== undefined &&
+        rawEvalAfter.secondBestMate !== null &&
+        rawEvalAfter.secondBestMate !== 0
+          ? rawEvalAfter.secondBestMate * moverSign
+          : null;
 
       const greatCheck = evaluateGreatMoveQualification({
         isTheory,
@@ -403,6 +428,10 @@ export function buildAnalyzedGame(
         winLoss,
         moverWinBest,
         moverWinSecondBest: secondBestWinPct,
+        moverBestCp,
+        moverBestMate,
+        moverSecondBestCp,
+        moverSecondBestMate,
       });
 
       if (greatCheck.isGreat) {

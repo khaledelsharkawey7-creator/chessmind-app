@@ -10,7 +10,10 @@ import {
   lookupOpeningKnowledgeByFen,
   normalizeFenToPositionKey,
 } from './openingKnowledge';
-import { getLichessOpeningsTrie } from './lichessOpeningsDb';
+import {
+  getLichessOpeningsTrie,
+  lookupOfflineEcoOpening,
+} from './lichessOpeningsDb';
 import { parseLichessOpeningHierarchy } from './dynamicOpeningInterpreter';
 
 export const INITIAL_CHESS_FEN =
@@ -624,8 +627,13 @@ export function resolveOpeningBreadcrumbForTrail(params: {
   }
 
   const sanMoves = activeSteps.map((s) => s.san);
-  const trie = getLichessOpeningsTrie();
-  const lichessMatch = trie.lookupDeepestPrefix(sanMoves);
+  const fenHistory = activeSteps.map((s) => s.fenAfter);
+  const lichessMatch =
+    lookupOfflineEcoOpening({
+      movesSan: sanMoves,
+      fenHistory,
+      currentFen,
+    }) ?? getLichessOpeningsTrie().lookupDeepestPrefix(sanMoves);
   const curatedMatch = lookupOpeningKnowledgeByFen(currentFen);
 
   // Helper to extract the most frequent non-empty ECO from games reaching this exact position

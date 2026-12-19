@@ -7,7 +7,10 @@ import type {
   OpeningStyleTag,
   ResolvedOpeningKnowledge,
 } from './openingKnowledge';
-import type { LichessOpeningMatch } from './lichessOpeningsDb';
+import {
+  lookupOfflineEcoOpening,
+  type LichessOpeningMatch,
+} from './lichessOpeningsDb';
 
 // =========================================================================
 // 1. SMART ARABIC GLOSSARY FORMATTER (FOR ALL ~3,500+ LICHESS OPENINGS)
@@ -113,6 +116,22 @@ const EXACT_PHRASE_AR_MAP: ReadonlyArray<[RegExp, string]> = [
   [/^chigorin defense$/i, 'دفاع تشيغورين'],
   [/^baltic defense$/i, 'الدفاع البلطيقي'],
   [/^marshall defense$/i, 'دفاع مارشال'],
+  [/^rossolimo variation$/i, 'تفريعة روسوليمو'],
+  [/^nyezhmetdinov-rossolimo attack$/i, 'هجوم نجمتدينوف-روسوليمو'],
+  [/^moscow variation$/i, 'تفريعة موسكو'],
+  [/^canal attack$/i, 'هجوم كانال'],
+  [/^delayed alapin$/i, 'ألابين المؤجل'],
+  [/^alapin variation$/i, 'تفريعة ألابين'],
+  [/^najdorf variation$/i, 'تفريعة نايدورف'],
+  [/^dragon variation$/i, 'تفريعة التنين'],
+  [/^accelerated dragon$/i, 'التنين المُعجّل'],
+  [/^sveshnikov variation$/i, 'تفريعة سفيشنيكوف'],
+  [/^taimanov variation$/i, 'تفريعة تايمانوف'],
+  [/^kan variation$/i, 'تفريعة كان'],
+  [/^giuoco piano$/i, 'جيكو بيانو (الافتتاح الإيطالي الهاديء)'],
+  [/^giuoco pianissimo$/i, 'جيكو بيانيسيمو'],
+  [/^grand prix attack$/i, 'هجوم غراند بري'],
+  [/^bowdler attack$/i, 'هجوم بادلر'],
   [/^main line$/i, 'الخط الرئيسي'],
   [/^classical variation$/i, 'التفريعة الكلاسيكية'],
   [/^advance variation$/i, 'التفريعة المتقدمة'],
@@ -169,7 +188,22 @@ const PROPER_NAME_AR_MAP: Readonly<Record<string, string>> = {
   kan: 'كان',
   alapin: 'ألابين',
   rossolimo: 'روسوليمو',
+  nyezhmetdinov: 'نجمتدينوف',
+  nezhmetdinov: 'نجمتدينوف',
   moscow: 'موسكو',
+  canal: 'كانال',
+  bowdler: 'باودلر',
+  sozin: 'سوزين',
+  velimirovic: 'فيليميروفيتش',
+  richter: 'ريختر',
+  rauzer: 'راوزر',
+  kalashnikov: 'كلاشنيكوف',
+  scheveningen: 'شيفينينغن',
+  paulsen: 'بولسن',
+  maroczy: 'ماروتسي',
+  pelikan: 'بيليكان',
+  breyer: 'براير',
+  harrwitz: 'هارفيتس',
   yugoslav: 'يوغوسلاف',
   winawer: 'فيناور',
   rubinstein: 'روبنشتاين',
@@ -720,6 +754,44 @@ export function interpretLichessOpeningEntry(params: {
     isEcoFallback: false,
     plyDepth: match.plyDepth,
   };
+}
+
+/**
+ * 100% Offline ECO opening resolver & interpreter (supports all 3,800+ ECO lines A00–E99
+ * plus transpositions via precomputed FEN hashes) without requiring network access.
+ */
+export function resolveOfflineEcoOpeningKnowledge(params: {
+  movesSan?: readonly string[];
+  fenHistory?: readonly string[];
+  currentFen?: string;
+  fenBefore?: string;
+  san?: string;
+  uci?: string;
+  gameId?: string;
+}): ResolvedOpeningKnowledge | null {
+  const match = lookupOfflineEcoOpening({
+    movesSan: params.movesSan,
+    fenHistory: params.fenHistory,
+    currentFen: params.currentFen,
+  });
+  if (!match) return null;
+  const fenAfter =
+    params.currentFen ||
+    (params.fenHistory && params.fenHistory.length > 0
+      ? params.fenHistory[Math.min(match.plyDepth - 1, params.fenHistory.length - 1)]
+      : undefined);
+  return interpretLichessOpeningEntry({
+    match,
+    fenBefore: params.fenBefore,
+    fenAfter,
+    san:
+      params.san ||
+      (params.movesSan && params.movesSan.length > 0
+        ? params.movesSan[Math.min(match.plyDepth - 1, params.movesSan.length - 1)]
+        : undefined),
+    uci: params.uci,
+    gameId: params.gameId,
+  });
 }
 
 // =========================================================================

@@ -424,6 +424,7 @@ export type OnBoardBadgeKind =
   | 'great'
   | 'great-special'
   | 'best'
+  | 'forced'
   | 'book'
   | 'inaccuracy'
   | 'mistake'
@@ -437,11 +438,17 @@ export function resolveOnBoardBadgeKind(params: {
 }): OnBoardBadgeKind | null {
   if (params.isAntiSpoilerActive) return null;
   if (params.isBookMove) return 'book';
+  const rawClass = String(params.classification || '').trim().toLowerCase();
+  if (rawClass === 'onlymove' || rawClass === 'only_move' || rawClass === 'only move') {
+    return 'great';
+  }
   switch (params.classification) {
     case 'Great':
       return params.greatMoveSpecial ? 'great-special' : 'great';
     case 'Best':
       return 'best';
+    case 'Forced':
+      return 'forced';
     case 'Inaccuracy':
       return 'inaccuracy';
     case 'Mistake':
