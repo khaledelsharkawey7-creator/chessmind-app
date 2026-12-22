@@ -3,6 +3,7 @@ import {
   parseLichessNdjsonObject,
   RawLichessGameInput,
 } from '../utils/gameParser';
+import { matchesRatedFilter } from '../utils/ratedFilter';
 
 export interface LichessFetchResult {
   success: boolean;
@@ -89,6 +90,12 @@ export function buildLichessGamesApiUrl(options: FetchFilterOptions): string {
 
   if (options.color !== 'all') {
     params.set('color', options.color);
+  }
+
+  if (options.ratedFilter === 'rated') {
+    params.set('rated', 'true');
+  } else if (options.ratedFilter === 'unrated') {
+    params.set('rated', 'false');
   }
 
   if (
@@ -216,6 +223,7 @@ export async function fetchLichessUserGames(
             parsed &&
             (options.speeds.length === 0 ||
               options.speeds.includes(parsed.speed)) &&
+            matchesRatedFilter(parsed.rated, options.ratedFilter) &&
             !gamesMap.has(parsed.gameId)
           ) {
             gamesMap.set(parsed.gameId, parsed);

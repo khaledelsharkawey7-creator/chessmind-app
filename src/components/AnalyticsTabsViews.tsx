@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Chess } from 'chess.js';
 import {
   ArrowUpRight,
@@ -58,6 +58,9 @@ interface CommonAnalyticsProps {
 interface OpeningsAnalyticsProps extends CommonAnalyticsProps {
   games?: AnalyzedGame[];
   onOpenFetchPanel?: () => void;
+  initialSearchQuery?: string;
+  initialColorFilter?: OpeningColorFilter;
+  filterRequestNonce?: number;
 }
 
 interface MistakesAnalyticsProps extends CommonAnalyticsProps {
@@ -149,6 +152,9 @@ export const OpeningsAnalyticsView: React.FC<OpeningsAnalyticsProps> = ({
   onOpenGamesDrawer,
   onOpenGameAtPly,
   onOpenFetchPanel,
+  initialSearchQuery,
+  initialColorFilter,
+  filterRequestNonce,
 }) => {
   const isAr = language === 'ar';
   const [openingsSubView, setOpeningsSubView] = useState<'summary' | 'tree'>(
@@ -157,8 +163,17 @@ export const OpeningsAnalyticsView: React.FC<OpeningsAnalyticsProps> = ({
   const [expandedFamilies, setExpandedFamilies] = useState<
     Record<string, boolean>
   >({});
-  const [searchQuery, setSearchQuery] = useState<string>('');
-  const [colorFilter, setColorFilter] = useState<OpeningColorFilter>('all');
+  const [searchQuery, setSearchQuery] = useState<string>(initialSearchQuery || '');
+  const [colorFilter, setColorFilter] = useState<OpeningColorFilter>(
+    initialColorFilter || 'all'
+  );
+
+  useEffect(() => {
+    if (!filterRequestNonce) return;
+    setSearchQuery(initialSearchQuery || '');
+    setColorFilter(initialColorFilter || 'all');
+    setOpeningsSubView('summary');
+  }, [filterRequestNonce, initialSearchQuery, initialColorFilter]);
 
   const toggleFamily = (familyKey: string) => {
     setExpandedFamilies((prev) => ({

@@ -2,6 +2,7 @@ export type GameSpeed = 'bullet' | 'blitz' | 'rapid' | 'classical';
 export type TimeClass = GameSpeed;
 export type ChessPlatform = 'lichess' | 'chess.com';
 export type GlobalPlatformScope = 'all' | 'lichess' | 'chess.com';
+export type RatedFilterMode = 'all' | 'rated' | 'unrated';
 export type AppLanguage = 'ar' | 'en';
 export type PlayerColor = 'white' | 'black';
 export type GameResult = 'win' | 'draw' | 'loss';
@@ -127,6 +128,7 @@ export interface AnalyzedGame {
   result: GameResult;
   termination: string;
   speed: GameSpeed;
+  rated?: boolean;
   createdAt: number; // timestamp ms
   eco: string;
   openingName: string;
@@ -250,6 +252,7 @@ export interface FetchFilterOptions {
   maxGames: number;
   speeds: GameSpeed[];
   color: 'all' | PlayerColor;
+  ratedFilter?: RatedFilterMode;
   periodDays: 'all' | 0 | 7 | 30 | 90 | 365;
   stockfishDepth: number;
   sinceTimestampMs?: number;

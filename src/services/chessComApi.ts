@@ -1,6 +1,7 @@
 import { AppLanguage, FetchFilterOptions, TimeClass } from '../types/chess';
 import { formatGamesCount } from '../utils/i18nHelpers';
 import { RawLichessGameInput, RawPlyEvaluation } from '../utils/gameParser';
+import { inferRatedFromPgn, matchesRatedFilter } from '../utils/ratedFilter';
 
 export interface ChessComFetchResult {
   rawGames: RawLichessGameInput[];
@@ -174,6 +175,11 @@ export function adaptChessComGameObject(
   const rawId = idMatch?.[1] || obj.uuid || `${createdAt}_${whiteName}_${blackName}`;
   const gameId = `chesscom_${rawId}`;
 
+  const rated: boolean =
+    typeof obj.rated === 'boolean'
+      ? obj.rated
+      : inferRatedFromPgn(pgn) ?? true;
+
   return {
     gameId,
     platform: 'chess.com',
@@ -186,6 +192,7 @@ export function adaptChessComGameObject(
     winner,
     status,
     speed: timeClass,
+    rated,
     createdAt,
     eco,
     openingName,
@@ -321,6 +328,9 @@ export async function fetchChessComUserGames(
         adapted.timeClass &&
         !allowedSpeeds.has(adapted.timeClass)
       ) {
+        continue;
+      }
+      if (!matchesRatedFilter(adapted.rated, options.ratedFilter)) {
         continue;
       }
 

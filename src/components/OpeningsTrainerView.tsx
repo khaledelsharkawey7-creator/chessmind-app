@@ -30,8 +30,15 @@ import {
 } from 'lucide-react';
 import { AnalyzedGame, AppLanguage, PlayerColor } from '../types/chess';
 import {
+  computeFamilyProgress,
+  filterFamilyVariations,
+  getFamiliesForFirstMoveGroup,
+  getOpeningFamilyById,
   OPENING_COURSES,
+  OPENING_FIRST_MOVE_GROUPS,
+  OpeningColorFilter,
   OpeningCourse,
+  OpeningFirstMoveGroup,
   OpeningMoveStyle,
 } from '../data/openings';
 import {
@@ -78,6 +85,10 @@ export interface OpeningsTrainerViewProps {
   language: AppLanguage;
   isBatchAnalyzing?: boolean;
   games?: AnalyzedGame[];
+  onRegisterBackHandler?: (
+    handler: (() => boolean) | null,
+    depth: number
+  ) => void;
 }
 
 type TrainerScreen = 'catalog' | 'learn' | 'quiz';
@@ -154,6 +165,7 @@ export const OpeningsTrainerView: React.FC<OpeningsTrainerViewProps> = ({
   language,
   isBatchAnalyzing = false,
   games = [],
+  onRegisterBackHandler,
 }) => {
   const isAr = language === 'ar';
   const dir = isAr ? 'rtl' : 'ltr';
@@ -192,35 +204,57 @@ export const OpeningsTrainerView: React.FC<OpeningsTrainerViewProps> = ({
     };
   }, []);
 
+  // Compile built-in courses once so toggling an adopted course stays instant
+  const builtInCompiledCourses = useMemo<CompiledOpeningCourse[]>(
+    () => OPENING_COURSES.map((c) => compileOpeningCourse(c)),
+    []
+  );
+
   // Compile active adopted course (if any, strictly 1 max) alongside built-in courses
-  const compiledCourses = useMemo<CompiledOpeningCourse[]>(() => {
-    const builtIns = OPENING_COURSES.map((c) => compileOpeningCourse(c));
-    if (!activeAdoptedCourse) return builtIns;
+  const compiledAdoptedCourse = useMemo<CompiledOpeningCourse | null>(() => {
+    if (!activeAdoptedCourse) return null;
     try {
-      const compiledAdopted = compileOpeningCourse(activeAdoptedCourse);
-      return [compiledAdopted, ...builtIns];
+      return compileOpeningCourse(activeAdoptedCourse);
     } catch {
-      return builtIns;
+      return null;
     }
   }, [activeAdoptedCourse]);
+
+  const compiledCourses = useMemo<CompiledOpeningCourse[]>(() => {
+    if (!compiledAdoptedCourse) return builtInCompiledCourses;
+    return [compiledAdoptedCourse, ...builtInCompiledCourses];
+  }, [compiledAdoptedCourse, builtInCompiledCourses]);
+
+  const compiledById = useMemo<Map<string, CompiledOpeningCourse>>(() => {
+    const map = new Map<string, CompiledOpeningCourse>();
+    for (const cc of compiledCourses) {
+      map.set(cc.course.id, cc);
+    }
+    return map;
+  }, [compiledCourses]);
 
   // LocalStorage progress state
   const [progress, setProgress] = useState<OpeningsTrainerProgress>(() =>
     loadOpeningsProgress()
   );
 
-  // Screen & course selection
+  // Screen & 3-level catalog navigation state
   const [screen, setScreen] = useState<TrainerScreen>('catalog');
+  const [selectedFirstMoveGroup, setSelectedFirstMoveGroup] =
+    useState<OpeningFirstMoveGroup>('e4');
+  const [colorFilter, setColorFilter] = useState<OpeningColorFilter>('all');
+  const [selectedFamilyId, setSelectedFamilyId] = useState<string | null>(null);
   const [selectedCourseId, setSelectedCourseId] = useState<string | null>(null);
+
+  const activeFamily = useMemo(
+    () => (selectedFamilyId ? getOpeningFamilyById(selectedFamilyId) : null),
+    [selectedFamilyId]
+  );
 
   const activeCompiledCourse = useMemo<CompiledOpeningCourse | null>(() => {
     if (!selectedCourseId) return null;
-    return (
-      compiledCourses.find((cc) => cc.course.id === selectedCourseId) ??
-      compiledCourses[0] ??
-      null
-    );
-  }, [compiledCourses, selectedCourseId]);
+    return compiledById.get(selectedCourseId) ?? compiledCourses[0] ?? null;
+  }, [compiledById, compiledCourses, selectedCourseId]);
 
   // =========================================================================
   // Guided Learn Mode State
@@ -427,6 +461,7 @@ export const OpeningsTrainerView: React.FC<OpeningsTrainerViewProps> = ({
       setSelectedBranchUci(null);
       setLearnNudge(null);
       setPendingExploreMove(null);
+      setSelectedFamilyId(null);
       setSelectedCourseId(saved.id);
       setScreen('catalog');
     },
@@ -448,6 +483,62 @@ export const OpeningsTrainerView: React.FC<OpeningsTrainerViewProps> = ({
       setScreen('catalog');
     }
   }, [activeAdoptedCourse, selectedCourseId]);
+
+  const internalBackDepth =
+    (selectedFamilyId ? 1 : 0) +
+    (selectedCourseId ? 1 : 0) +
+    (screen !== 'catalog' ? 1 : 0) +
+    (isBuilderModalOpen ? 1 : 0) +
+    (confirmRemoveAdopted ? 1 : 0);
+
+  const handleInternalBack = useCallback((): boolean => {
+    if (isBuilderModalOpen) {
+      setIsBuilderModalOpen(false);
+      return true;
+    }
+    if (confirmRemoveAdopted) {
+      setConfirmRemoveAdopted(false);
+      return true;
+    }
+    if (screen === 'learn') {
+      whatIfReqSeqRef.current++;
+      setScreen('catalog');
+      return true;
+    }
+    if (screen === 'quiz') {
+      quizReqSeqRef.current++;
+      setScreen('catalog');
+      return true;
+    }
+    if (selectedCourseId !== null) {
+      setSelectedCourseId(null);
+      return true;
+    }
+    if (selectedFamilyId !== null) {
+      setSelectedFamilyId(null);
+      return true;
+    }
+    return false;
+  }, [
+    isBuilderModalOpen,
+    confirmRemoveAdopted,
+    screen,
+    selectedCourseId,
+    selectedFamilyId,
+  ]);
+
+  useEffect(() => {
+    if (!onRegisterBackHandler) return;
+    onRegisterBackHandler(handleInternalBack, internalBackDepth);
+  }, [onRegisterBackHandler, handleInternalBack, internalBackDepth]);
+
+  useEffect(() => {
+    if (!onRegisterBackHandler) return;
+    return () => {
+      onRegisterBackHandler(null, 0);
+    };
+  }, [onRegisterBackHandler]);
+
   const learnSideToMove: PlayerColor = useMemo(() => {
     const turnPart = learnFen.split(' ')[1];
     return turnPart === 'b' ? 'black' : 'white';
@@ -1504,10 +1595,197 @@ export const OpeningsTrainerView: React.FC<OpeningsTrainerViewProps> = ({
   }, [screen, quizHintActive, expectedQuizNode, userColor]);
 
   // =========================================================================
-  // RENDER 1: CATALOG & LINES SELECTION SCREEN
+  // RENDER 1: CATALOG & LINES SELECTION SCREEN (3-Level Hierarchy)
   // =========================================================================
   if (screen === 'catalog' || !activeCompiledCourse) {
     const viewingCourse = selectedCourseId ? activeCompiledCourse : null;
+    const familiesInActiveGroup = getFamiliesForFirstMoveGroup(
+      selectedFirstMoveGroup
+    );
+    const activeGroupMeta =
+      OPENING_FIRST_MOVE_GROUPS.find((g) => g.id === selectedFirstMoveGroup) ??
+      OPENING_FIRST_MOVE_GROUPS[0];
+
+    const resolveFamilyVariations = (variationIds: readonly string[]) =>
+      variationIds
+        .map((vid) => compiledById.get(vid))
+        .filter((cc): cc is CompiledOpeningCourse => Boolean(cc));
+
+    const visibleFamilies = familiesInActiveGroup
+      .map((family) => {
+        const allVariations = resolveFamilyVariations(family.variationIds);
+        const filteredVariations = filterFamilyVariations(
+          allVariations,
+          colorFilter
+        );
+        return { family, allVariations, filteredVariations };
+      })
+      .filter((entry) => entry.filteredVariations.length > 0);
+
+    const activeFamilyAllVariations = activeFamily
+      ? resolveFamilyVariations(activeFamily.variationIds)
+      : [];
+    const activeFamilyFilteredVariations = filterFamilyVariations(
+      activeFamilyAllVariations,
+      colorFilter
+    );
+    const activeFamilyVariationsToRender =
+      activeFamilyFilteredVariations.length > 0
+        ? activeFamilyFilteredVariations
+        : activeFamilyAllVariations;
+
+    const formatVariationsCount = (count: number) => {
+      if (!isAr) {
+        return count === 1 ? '1 variation' : `${count} variations`;
+      }
+      if (count === 1) return 'تفريع واحد';
+      if (count === 2) return 'تفريعان';
+      if (count <= 10) return `${count} تفريعات`;
+      return `${count} تفريعاً`;
+    };
+
+    const renderVariationCard = (cc: CompiledOpeningCourse) => {
+      const stats = computeCourseProgress(cc.lines, progress);
+      const isAdopted = Boolean(cc.course.isAdoptedCustom);
+      const trapLinesCount = cc.lines.filter(
+        (l) => l.lineKind === 'trap_punishment'
+      ).length;
+      return (
+        <div
+          key={cc.course.id}
+          data-testid={`opening-course-card-${cc.course.id}`}
+          data-adopted-card={isAdopted ? 'true' : undefined}
+          role="button"
+          tabIndex={0}
+          onClick={() => setSelectedCourseId(cc.course.id)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              setSelectedCourseId(cc.course.id);
+            }
+          }}
+          className={`cm-press group text-start p-5 rounded-xl border shadow-xs transition-all space-y-4 cursor-pointer relative ${
+            isAdopted
+              ? 'border-[var(--accent)] ring-1 ring-[var(--accent-border)] bg-gradient-to-br from-[var(--accent-soft)]/55 via-[var(--cm-card-elevated)] to-[var(--cm-card-elevated)] hover:shadow-md'
+              : 'border-[var(--cm-border)] bg-[var(--cm-card-elevated)] hover:border-[var(--accent)]'
+          }`}
+        >
+          <div className="flex items-start justify-between gap-3">
+            <div className="flex items-center gap-3 min-w-0">
+              <div
+                className={`cm-board-isolated w-12 h-12 rounded-xl border p-1.5 flex items-center justify-center shrink-0 ${
+                  isAdopted
+                    ? 'border-[var(--accent-border)] bg-[var(--cm-board-light)] shadow-2xs'
+                    : 'border-[var(--cm-border-strong)] bg-[var(--cm-board-light)]'
+                }`}
+              >
+                <ChessPieceSvg
+                  piece={cc.course.userColor === 'black' ? 'bN' : 'wN'}
+                />
+              </div>
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {isAdopted && (
+                    <span
+                      data-testid="adopted-in-progress-badge"
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--accent)] text-[var(--accent-text)] text-[10px] font-extrabold shadow-2xs"
+                    >
+                      <Sparkles className="w-2.5 h-2.5" />
+                      <span>{isAr ? 'قيد التعلم' : 'In Progress'}</span>
+                    </span>
+                  )}
+                  <span className="px-2 py-0.5 rounded bg-[var(--accent-soft)] text-[var(--accent)] border border-[var(--accent-border)] text-[10px] font-mono font-bold">
+                    {cc.course.eco}
+                  </span>
+                  <span className="px-2 py-0.5 rounded bg-[var(--cm-surface-alt)] text-[var(--cm-text-muted)] border border-[var(--cm-border)] text-[10px] font-bold">
+                    {cc.course.userColor === 'black'
+                      ? isAr
+                        ? 'تلعب بالأسود'
+                        : 'Play as Black'
+                      : isAr
+                      ? 'تلعب بالأبيض'
+                      : 'Play as White'}
+                  </span>
+                  {trapLinesCount > 0 && (
+                    <span className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded bg-[var(--sem-warn-bg)] text-[var(--sem-warn-text)] border border-[var(--sem-warn-border)]/45 text-[10px] font-bold">
+                      <Zap className="w-2.5 h-2.5" />
+                      <span>
+                        {isAr
+                          ? `${trapLinesCount} فخ/خطأ شائع`
+                          : `${trapLinesCount} trap line`}
+                      </span>
+                    </span>
+                  )}
+                </div>
+                <h2 className="mt-1 text-base font-extrabold text-[var(--cm-text)] group-hover:text-[var(--accent)] transition-colors">
+                  {cc.course.title[language]}
+                </h2>
+                <p className="text-xs font-mono text-[var(--cm-text-muted)]">
+                  {formatBidiText(cc.course.subtitle[language], isAr)}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-1.5 shrink-0">
+              {isAdopted && (
+                <button
+                  type="button"
+                  data-testid="remove-adopted-course-btn"
+                  title={
+                    isAr
+                      ? 'إنهاء وإزالة التفريع قيد التعلم'
+                      : 'Remove active variation card'
+                  }
+                  aria-label={
+                    isAr
+                      ? 'إزالة التفريع قيد التعلم'
+                      : 'Remove active variation card'
+                  }
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setConfirmRemoveAdopted(true);
+                  }}
+                  className="p-2 rounded-lg border border-[var(--cm-border)] bg-[var(--cm-surface)] text-[var(--cm-text-muted)] hover:text-[var(--sem-bad-text)] hover:border-[var(--sem-bad-border)]/50 hover:bg-[var(--sem-bad-bg)] transition-colors"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              )}
+              <span className="p-2 rounded-lg bg-[var(--cm-surface-alt)] text-[var(--cm-text-muted)] group-hover:bg-[var(--accent)] group-hover:text-[var(--accent-text)] transition-colors">
+                {isAr ? (
+                  <ChevronLeft className="w-4 h-4" />
+                ) : (
+                  <ChevronRight className="w-4 h-4" />
+                )}
+              </span>
+            </div>
+          </div>
+
+          <p className="text-xs text-[var(--cm-text-muted)] leading-relaxed">
+            {formatBidiText(cc.course.coachWelcome.coreIdea[language], isAr)}
+          </p>
+
+          {/* Course Progress Bar */}
+          <div className="space-y-1.5 pt-1 border-t border-[var(--cm-border)]">
+            <div className="flex items-center justify-between text-xs">
+              <span className="font-semibold text-[var(--cm-text-muted)]">
+                {isAr
+                  ? `${stats.completedCount} من ${stats.totalCount} لاينات مكتملة`
+                  : `${stats.completedCount} of ${stats.totalCount} lines mastered`}
+              </span>
+              <span className="font-mono font-bold text-[var(--accent)] tabular-nums">
+                {stats.percentage}%
+              </span>
+            </div>
+            <div className="w-full h-2 rounded-full bg-[var(--cm-surface-alt)] overflow-hidden">
+              <div
+                className="h-full rounded-full bg-[var(--sem-good-border)] transition-all duration-300"
+                style={{ width: `${stats.percentage}%` }}
+              />
+            </div>
+          </div>
+        </div>
+      );
+    };
 
     return (
       <div
@@ -1533,7 +1811,7 @@ export const OpeningsTrainerView: React.FC<OpeningsTrainerViewProps> = ({
             </div>
           </div>
 
-          {viewingCourse && (
+          {viewingCourse ? (
             <button
               type="button"
               data-testid="openings-back-to-list-btn"
@@ -1545,158 +1823,341 @@ export const OpeningsTrainerView: React.FC<OpeningsTrainerViewProps> = ({
               ) : (
                 <ArrowLeft className="w-3.5 h-3.5" />
               )}
-              <span>{isAr ? 'قائمة الافتتاحيات' : 'All Openings'}</span>
+              <span>
+                {activeFamily
+                  ? isAr
+                    ? `تفريعات ${activeFamily.title.ar}`
+                    : `${activeFamily.title.en} Variations`
+                  : isAr
+                  ? 'قائمة الافتتاحيات'
+                  : 'All Openings'}
+              </span>
             </button>
-          )}
+          ) : activeFamily ? (
+            <button
+              type="button"
+              data-testid="openings-back-to-families-btn"
+              onClick={() => setSelectedFamilyId(null)}
+              className="cm-press inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[var(--cm-border-strong)] bg-[var(--cm-surface-alt)] hover:bg-[var(--cm-surface-hover)] text-xs font-bold text-[var(--cm-text)]"
+            >
+              {isAr ? (
+                <ArrowRight className="w-3.5 h-3.5" />
+              ) : (
+                <ArrowLeft className="w-3.5 h-3.5" />
+              )}
+              <span>{isAr ? 'العائلات الافتتاحية' : 'Opening Families'}</span>
+            </button>
+          ) : null}
         </section>
 
-        {/* Sub-screen A: Openings Directory */}
-        {!viewingCourse ? (
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            {compiledCourses.map((cc) => {
-              const stats = computeCourseProgress(cc.lines, progress);
-              const isAdopted = Boolean(cc.course.isAdoptedCustom);
-              const trapLinesCount = cc.lines.filter(
-                (l) => l.lineKind === 'trap_punishment'
-              ).length;
-              return (
-                <div
-                  key={cc.course.id}
-                  data-testid={`opening-course-card-${cc.course.id}`}
-                  data-adopted-card={isAdopted ? 'true' : undefined}
-                  role="button"
-                  tabIndex={0}
-                  onClick={() => setSelectedCourseId(cc.course.id)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault();
-                      setSelectedCourseId(cc.course.id);
-                    }
-                  }}
-                  className={`cm-press group text-start p-5 rounded-xl border shadow-xs transition-all space-y-4 cursor-pointer relative ${
-                    isAdopted
-                      ? 'border-[var(--accent)] ring-1 ring-[var(--accent-border)] bg-gradient-to-br from-[var(--accent-soft)]/55 via-[var(--cm-card-elevated)] to-[var(--cm-card-elevated)] hover:shadow-md'
-                      : 'border-[var(--cm-border)] bg-[var(--cm-card-elevated)] hover:border-[var(--accent)]'
-                  }`}
-                >
-                  <div className="flex items-start justify-between gap-3">
-                    <div className="flex items-center gap-3 min-w-0">
-                      <div
-                        className={`cm-board-isolated w-12 h-12 rounded-xl border p-1.5 flex items-center justify-center shrink-0 ${
-                          isAdopted
-                            ? 'border-[var(--accent-border)] bg-[var(--cm-board-light)] shadow-2xs'
-                            : 'border-[var(--cm-border-strong)] bg-[var(--cm-board-light)]'
+        {/* Sub-screen A1: Level 1 (First-Move Groups + Color Filter) & Level 2 (Main Families) */}
+        {!viewingCourse && !activeFamily ? (
+          <div className="space-y-4">
+            {/* Preserved Adopted Custom Variation Card (if active) */}
+            {compiledAdoptedCourse && (
+              <div className="space-y-2">
+                <div className="flex items-center gap-1.5 px-1 text-xs font-extrabold text-[var(--accent)]">
+                  <Sparkles className="w-3.5 h-3.5" />
+                  <span>
+                    {isAr
+                      ? 'المسار المخصص قيد التعلم'
+                      : 'Custom Variation In Progress'}
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  {renderVariationCard(compiledAdoptedCourse)}
+                </div>
+              </div>
+            )}
+
+            {/* Level 1 Filter Bar: 1. e4 / 1. d4 / 1. c4 + Color Filter */}
+            <section
+              data-testid="openings-level1-bar"
+              className="p-3 sm:p-4 rounded-xl border border-[var(--cm-border)] bg-[var(--cm-surface)] shadow-xs flex flex-wrap items-center justify-between gap-3"
+            >
+              <div className="flex flex-wrap items-center gap-2">
+                {OPENING_FIRST_MOVE_GROUPS.map((group) => {
+                  const isActive = group.id === selectedFirstMoveGroup;
+                  const groupFamilies = getFamiliesForFirstMoveGroup(group.id);
+                  const variationCount = groupFamilies.reduce(
+                    (sum, fam) =>
+                      sum + resolveFamilyVariations(fam.variationIds).length,
+                    0
+                  );
+                  return (
+                    <button
+                      key={group.id}
+                      type="button"
+                      data-testid={`first-move-tab-${group.id}`}
+                      aria-pressed={isActive}
+                      onClick={() => setSelectedFirstMoveGroup(group.id)}
+                      className={`cm-press inline-flex items-center gap-2 px-3.5 py-2 rounded-xl border text-xs font-extrabold transition-colors ${
+                        isActive
+                          ? 'bg-[var(--accent)] text-[var(--accent-text)] border-[var(--accent)] shadow-xs'
+                          : 'bg-[var(--cm-surface-alt)] text-[var(--cm-text)] border-[var(--cm-border)] hover:border-[var(--accent)]'
+                      }`}
+                    >
+                      <span dir="ltr" className="font-mono text-sm">
+                        {group.moveLabel}
+                      </span>
+                      <span
+                        className={`px-1.5 py-0.5 rounded-full font-mono text-[10px] font-bold ${
+                          isActive
+                            ? 'bg-black/15 text-[var(--accent-text)]'
+                            : 'bg-[var(--cm-surface)] text-[var(--cm-text-muted)] border border-[var(--cm-border)]'
                         }`}
                       >
-                        <ChessPieceSvg
-                          piece={cc.course.userColor === 'black' ? 'bN' : 'wN'}
-                        />
-                      </div>
-                      <div className="min-w-0">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          {isAdopted && (
-                            <span
-                              data-testid="adopted-in-progress-badge"
-                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--accent)] text-[var(--accent-text)] text-[10px] font-extrabold shadow-2xs"
-                            >
-                              <Sparkles className="w-2.5 h-2.5" />
-                              <span>{isAr ? 'قيد التعلم' : 'In Progress'}</span>
-                            </span>
-                          )}
-                          <span className="px-2 py-0.5 rounded bg-[var(--accent-soft)] text-[var(--accent)] border border-[var(--accent-border)] text-[10px] font-mono font-bold">
-                            {cc.course.eco}
-                          </span>
-                          <span className="px-2 py-0.5 rounded bg-[var(--cm-surface-alt)] text-[var(--cm-text-muted)] border border-[var(--cm-border)] text-[10px] font-bold">
-                            {cc.course.userColor === 'black'
-                              ? isAr
-                                ? 'تلعب بالأسود'
-                                : 'Play as Black'
-                              : isAr
-                              ? 'تلعب بالأبيض'
-                              : 'Play as White'}
-                          </span>
-                          {trapLinesCount > 0 && (
-                            <span className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded bg-[var(--sem-warn-bg)] text-[var(--sem-warn-text)] border border-[var(--sem-warn-border)]/45 text-[10px] font-bold">
-                              <Zap className="w-2.5 h-2.5" />
-                              <span>
-                                {isAr
-                                  ? `${trapLinesCount} فخ/خطأ شائع`
-                                  : `${trapLinesCount} trap line`}
+                        {variationCount}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Optional Color Quick Filter */}
+              <div
+                role="group"
+                aria-label={isAr ? 'تصفية حسب اللون' : 'Filter by color'}
+                className="flex items-center gap-1 p-1 rounded-xl border border-[var(--cm-border)] bg-[var(--cm-surface-alt)]"
+              >
+                {(
+                  [
+                    { id: 'all', ar: 'الكل', en: 'All' },
+                    { id: 'white', ar: 'الأبيض', en: 'White' },
+                    { id: 'black', ar: 'الأسود', en: 'Black' },
+                  ] as const
+                ).map((opt) => {
+                  const isActive = colorFilter === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      data-testid={`color-filter-${opt.id}`}
+                      aria-pressed={isActive}
+                      onClick={() => setColorFilter(opt.id)}
+                      className={`cm-press px-2.5 py-1 rounded-lg text-[11px] font-bold transition-colors ${
+                        isActive
+                          ? 'bg-[var(--cm-card-elevated)] text-[var(--accent)] shadow-2xs border border-[var(--accent-border)]'
+                          : 'text-[var(--cm-text-muted)] hover:text-[var(--cm-text)] border border-transparent'
+                      }`}
+                    >
+                      {opt[language]}
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
+
+            {/* Active Group Subtitle */}
+            <div className="px-1 flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-sm font-extrabold text-[var(--cm-text)]">
+                  <span dir="ltr" className="font-mono text-[var(--accent)]">
+                    {activeGroupMeta.moveLabel}
+                  </span>{' '}
+                  <span>— {activeGroupMeta.title[language]}</span>
+                </h2>
+                <p className="text-xs text-[var(--cm-text-muted)]">
+                  {activeGroupMeta.description[language]}
+                </p>
+              </div>
+            </div>
+
+            {/* Level 2: Main Opening Families Grid */}
+            {visibleFamilies.length === 0 ? (
+              <div
+                data-testid="openings-empty-filter-state"
+                className="p-6 rounded-xl border border-dashed border-[var(--cm-border-strong)] bg-[var(--cm-surface)] text-center space-y-3"
+              >
+                <p className="text-sm font-bold text-[var(--cm-text)]">
+                  {isAr
+                    ? `لا توجد عائلات افتتاحية باللون المحدد ضمن ${activeGroupMeta.moveLabel}.`
+                    : `No opening families match the selected color under ${activeGroupMeta.moveLabel}.`}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setColorFilter('all')}
+                  className="cm-press inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[var(--accent)] text-[var(--accent-text)] text-xs font-bold hover:opacity-90"
+                >
+                  <span>{isAr ? 'عرض الكل' : 'Show All'}</span>
+                </button>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {visibleFamilies.map(({ family, filteredVariations }) => {
+                  const famStats = computeFamilyProgress(
+                    filteredVariations,
+                    progress
+                  );
+                  const hasWhite = filteredVariations.some(
+                    (v) => v.course.userColor === 'white'
+                  );
+                  const hasBlack = filteredVariations.some(
+                    (v) => v.course.userColor === 'black'
+                  );
+                  const emblemPiece =
+                    family.primaryColor === 'black' ? 'bN' : 'wN';
+                  return (
+                    <div
+                      key={family.id}
+                      data-testid={`opening-family-card-${family.id}`}
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => setSelectedFamilyId(family.id)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          setSelectedFamilyId(family.id);
+                        }
+                      }}
+                      className="cm-press group text-start p-5 rounded-xl border border-[var(--cm-border)] bg-[var(--cm-card-elevated)] hover:border-[var(--accent)] shadow-xs transition-all space-y-4 cursor-pointer"
+                    >
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="flex items-center gap-3 min-w-0">
+                          <div className="cm-board-isolated w-12 h-12 rounded-xl border border-[var(--cm-border-strong)] bg-[var(--cm-board-light)] p-1.5 flex items-center justify-center shrink-0">
+                            <ChessPieceSvg piece={emblemPiece} />
+                          </div>
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="px-2 py-0.5 rounded bg-[var(--accent-soft)] text-[var(--accent)] border border-[var(--accent-border)] text-[10px] font-mono font-bold">
+                                {family.ecoRange}
                               </span>
-                            </span>
-                          )}
+                              <span className="px-2 py-0.5 rounded bg-[var(--cm-surface-alt)] text-[var(--cm-text-muted)] border border-[var(--cm-border)] text-[10px] font-bold">
+                                {hasWhite && hasBlack
+                                  ? isAr
+                                    ? 'أبيض وأسود'
+                                    : 'White & Black'
+                                  : hasBlack
+                                  ? isAr
+                                    ? 'تلعب بالأسود'
+                                    : 'Play as Black'
+                                  : isAr
+                                  ? 'تلعب بالأبيض'
+                                  : 'Play as White'}
+                              </span>
+                              <span className="px-2 py-0.5 rounded bg-[var(--cm-surface)] text-[var(--cm-text)] border border-[var(--cm-border)] text-[10px] font-bold">
+                                {formatVariationsCount(famStats.variationCount)}
+                              </span>
+                            </div>
+                            <h3 className="mt-1 text-base font-extrabold text-[var(--cm-text)] group-hover:text-[var(--accent)] transition-colors">
+                              {family.title[language]}
+                            </h3>
+                            <p
+                              dir="ltr"
+                              className="text-xs font-mono text-[var(--cm-text-muted)]"
+                            >
+                              {family.startingMoves}
+                            </p>
+                          </div>
                         </div>
-                        <h2 className="mt-1 text-base font-extrabold text-[var(--cm-text)] group-hover:text-[var(--accent)] transition-colors">
-                          {cc.course.title[language]}
-                        </h2>
-                        <p className="text-xs font-mono text-[var(--cm-text-muted)]">
-                          {formatBidiText(cc.course.subtitle[language], isAr)}
-                        </p>
+
+                        <span className="p-2 rounded-lg bg-[var(--cm-surface-alt)] text-[var(--cm-text-muted)] group-hover:bg-[var(--accent)] group-hover:text-[var(--accent-text)] transition-colors shrink-0">
+                          {isAr ? (
+                            <ChevronLeft className="w-4 h-4" />
+                          ) : (
+                            <ChevronRight className="w-4 h-4" />
+                          )}
+                        </span>
+                      </div>
+
+                      <p className="text-xs text-[var(--cm-text-muted)] leading-relaxed">
+                        {formatBidiText(family.coreIdea[language], isAr)}
+                      </p>
+
+                      {/* Aggregate Family Progress Bar */}
+                      <div className="space-y-1.5 pt-1 border-t border-[var(--cm-border)]">
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="font-semibold text-[var(--cm-text-muted)]">
+                            {isAr
+                              ? `${famStats.completedCount} من ${famStats.totalCount} لاينات مكتملة`
+                              : `${famStats.completedCount} of ${famStats.totalCount} lines mastered`}
+                          </span>
+                          <span className="font-mono font-bold text-[var(--accent)] tabular-nums">
+                            {famStats.percentage}%
+                          </span>
+                        </div>
+                        <div className="w-full h-2 rounded-full bg-[var(--cm-surface-alt)] overflow-hidden">
+                          <div
+                            className="h-full rounded-full bg-[var(--sem-good-border)] transition-all duration-300"
+                            style={{ width: `${famStats.percentage}%` }}
+                          />
+                        </div>
                       </div>
                     </div>
-
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      {isAdopted && (
-                        <button
-                          type="button"
-                          data-testid="remove-adopted-course-btn"
-                          title={
-                            isAr
-                              ? 'إنهاء وإزالة التفريع قيد التعلم'
-                              : 'Remove active variation card'
-                          }
-                          aria-label={
-                            isAr
-                              ? 'إزالة التفريع قيد التعلم'
-                              : 'Remove active variation card'
-                          }
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setConfirmRemoveAdopted(true);
-                          }}
-                          className="p-2 rounded-lg border border-[var(--cm-border)] bg-[var(--cm-surface)] text-[var(--cm-text-muted)] hover:text-[var(--sem-bad-text)] hover:border-[var(--sem-bad-border)]/50 hover:bg-[var(--sem-bad-bg)] transition-colors"
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        ) : !viewingCourse && activeFamily ? (
+          /* Sub-screen A2: Level 3 — Variations Inside Selected Opening Family */
+          <div className="space-y-4">
+            {(() => {
+              const famStats = computeFamilyProgress(
+                activeFamilyVariationsToRender,
+                progress
+              );
+              return (
+                <section
+                  data-testid="opening-family-banner"
+                  className="p-4 sm:p-5 rounded-xl border border-[var(--cm-border)] bg-[var(--cm-surface)] shadow-xs space-y-3"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h2 className="text-base sm:text-lg font-extrabold text-[var(--cm-text)]">
+                          {activeFamily.title[language]}
+                        </h2>
+                        <span className="px-2 py-0.5 rounded bg-[var(--accent-soft)] text-[var(--accent)] border border-[var(--accent-border)] text-[11px] font-mono font-bold">
+                          {activeFamily.ecoRange}
+                        </span>
+                        <span
+                          dir="ltr"
+                          className="px-2 py-0.5 rounded bg-[var(--cm-surface-alt)] text-[var(--cm-text-muted)] border border-[var(--cm-border)] text-[11px] font-mono font-bold"
                         >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      )}
-                      <span className="p-2 rounded-lg bg-[var(--cm-surface-alt)] text-[var(--cm-text-muted)] group-hover:bg-[var(--accent)] group-hover:text-[var(--accent-text)] transition-colors">
-                        {isAr ? (
-                          <ChevronLeft className="w-4 h-4" />
-                        ) : (
-                          <ChevronRight className="w-4 h-4" />
-                        )}
-                      </span>
+                          {activeFamily.startingMoves}
+                        </span>
+                        <span className="px-2 py-0.5 rounded bg-[var(--cm-surface-alt)] text-[var(--cm-text)] border border-[var(--cm-border)] text-[11px] font-bold">
+                          {formatVariationsCount(famStats.variationCount)}
+                        </span>
+                      </div>
+                      <p className="text-xs text-[var(--cm-text-muted)] leading-relaxed">
+                        {formatBidiText(activeFamily.coreIdea[language], isAr)}
+                      </p>
                     </div>
                   </div>
 
-                  <p className="text-xs text-[var(--cm-text-muted)] leading-relaxed">
-                    {formatBidiText(cc.course.coachWelcome.coreIdea[language], isAr)}
-                  </p>
-
-                  {/* Course Progress Bar */}
-                  <div className="space-y-1.5 pt-1 border-t border-[var(--cm-border)]">
+                  {/* Family Progress Summary */}
+                  <div className="pt-2 border-t border-[var(--cm-border)] space-y-1.5">
                     <div className="flex items-center justify-between text-xs">
-                      <span className="font-semibold text-[var(--cm-text-muted)]">
-                        {isAr
-                          ? `${stats.completedCount} من ${stats.totalCount} لاينات مكتملة`
-                          : `${stats.completedCount} of ${stats.totalCount} lines mastered`}
+                      <span className="font-bold text-[var(--cm-text)]">
+                        {isAr ? 'التقدم الإجمالي في العائلة:' : 'Family Progress:'}{' '}
+                        <span className="font-mono text-[var(--sem-good-text)]">
+                          {famStats.completedCount}/{famStats.totalCount}
+                        </span>
                       </span>
-                      <span className="font-mono font-bold text-[var(--accent)] tabular-nums">
-                        {stats.percentage}%
+                      <span className="font-mono font-extrabold text-[var(--accent)] tabular-nums">
+                        {famStats.percentage}%
                       </span>
                     </div>
-                    <div className="w-full h-2 rounded-full bg-[var(--cm-surface-alt)] overflow-hidden">
+                    <div className="w-full h-2.5 rounded-full bg-[var(--cm-surface-alt)] overflow-hidden">
                       <div
                         className="h-full rounded-full bg-[var(--sem-good-border)] transition-all duration-300"
-                        style={{ width: `${stats.percentage}%` }}
+                        style={{ width: `${famStats.percentage}%` }}
                       />
                     </div>
                   </div>
-                </div>
+                </section>
               );
-            })}
+            })()}
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {activeFamilyVariationsToRender.map((cc) =>
+                renderVariationCard(cc)
+              )}
+            </div>
           </div>
-        ) : (
+        ) : viewingCourse ? (
           /* Sub-screen B: Selected Opening Variations & Lines List */
           <div className="space-y-4">
             {(() => {
@@ -1949,7 +2410,7 @@ export const OpeningsTrainerView: React.FC<OpeningsTrainerViewProps> = ({
               })}
             </div>
           </div>
-        )}
+        ) : null}
 
         {/* Confirm Remove Single Active Adopted Course Dialog */}
         {confirmRemoveAdopted && activeAdoptedCourse && (

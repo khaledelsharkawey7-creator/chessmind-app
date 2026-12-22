@@ -113,3 +113,25 @@ export interface OpeningCourse {
   canonicalOpeningId?: string;
   adoptedMeta?: AdoptedCourseMeta;
 }
+
+export type OpeningFirstMoveGroup = 'e4' | 'd4' | 'c4';
+export type OpeningColorFilter = 'all' | 'white' | 'black';
+
+export interface OpeningFirstMoveGroupMeta {
+  id: OpeningFirstMoveGroup;
+  moveLabel: string; // '1. e4' | '1. d4' | '1. c4'
+  title: BilingualText;
+  description: BilingualText;
+}
+
+export interface OpeningFamily {
+  id: string;
+  firstMoveGroup: OpeningFirstMoveGroup;
+  ecoRange: string;
+  title: BilingualText;
+  startingMoves: string;
+  coreIdea: BilingualText;
+  primaryColor: 'white' | 'black';
+  variationIds: readonly string[];
+}
+

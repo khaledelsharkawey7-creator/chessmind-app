@@ -4,35 +4,142 @@ import {
   buildPositionCacheKey,
   clampWorkerCount,
   computePerformanceMetrics,
+  detectIsMobileDevice,
   formatEtaDuration,
   formatNps,
   getDefaultWorkerCount,
+  getWorkerLimits,
   normalizeFenForCache,
   prepareNewestFirstQueue,
   resolvePerformancePanelDisplay,
+  resolveWorkerCounters,
 } from './analysisPoolConfig';
 import { buildLichessGamesApiUrl } from '../services/lichessApi';
 
-test('getDefaultWorkerCount applies min(4, hardwareConcurrency - 2) with floor of 1', () => {
-  assert.equal(getDefaultWorkerCount(1), 1);
-  assert.equal(getDefaultWorkerCount(2), 1);
-  assert.equal(getDefaultWorkerCount(3), 1);
+test('getDefaultWorkerCount returns 2 across devices', () => {
+  assert.equal(getDefaultWorkerCount(1), 2);
+  assert.equal(getDefaultWorkerCount(2), 2);
   assert.equal(getDefaultWorkerCount(4), 2);
-  assert.equal(getDefaultWorkerCount(5), 3);
-  assert.equal(getDefaultWorkerCount(6), 4);
-  assert.equal(getDefaultWorkerCount(8), 4);
-  assert.equal(getDefaultWorkerCount(16), 4);
+  assert.equal(getDefaultWorkerCount(8), 2);
+  assert.equal(getDefaultWorkerCount(16), 2);
   assert.equal(getDefaultWorkerCount(undefined), 2);
 });
 
-test('clampWorkerCount enforces range 1..6', () => {
+test('detectIsMobileDevice and getWorkerLimits enforce Mobile (1..4, default 2) and Desktop (1..6, default 2)', () => {
+  assert.equal(detectIsMobileDevice({ isNativeMobile: true }), true);
+  assert.equal(
+    detectIsMobileDevice({
+      userAgent: 'Mozilla/5.0 (Linux; Android 14; Pixel 8) Mobile Safari/537.36',
+    }),
+    true
+  );
+  assert.equal(
+    detectIsMobileDevice({
+      userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)',
+    }),
+    true
+  );
+  assert.equal(
+    detectIsMobileDevice({
+      userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)',
+      maxTouchPoints: 5,
+    }),
+    true
+  );
+  assert.equal(
+    detectIsMobileDevice({
+      userAgent: 'Mozilla/5.0 (X11; Linux x86_64)',
+      coarsePointer: true,
+      innerWidth: 390,
+    }),
+    true
+  );
+  assert.equal(
+    detectIsMobileDevice({
+      userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)',
+      maxTouchPoints: 0,
+      coarsePointer: false,
+      innerWidth: 1440,
+    }),
+    false
+  );
+
+  const mobile = getWorkerLimits(true);
+  assert.equal(mobile.isMobile, true);
+  assert.equal(mobile.defaultWorkers, 2);
+  assert.equal(mobile.maxWorkers, 4);
+  assert.deepEqual(mobile.options, [1, 2, 3, 4]);
+
+  const desktop = getWorkerLimits(false);
+  assert.equal(desktop.isMobile, false);
+  assert.equal(desktop.defaultWorkers, 2);
+  assert.equal(desktop.maxWorkers, 6);
+  assert.deepEqual(desktop.options, [1, 2, 3, 4, 5, 6]);
+});
+
+test('clampWorkerCount enforces device maxWorkers range', () => {
   assert.equal(clampWorkerCount(0), 1);
   assert.equal(clampWorkerCount(-3), 1);
   assert.equal(clampWorkerCount(1), 1);
   assert.equal(clampWorkerCount(4), 4);
   assert.equal(clampWorkerCount(6), 6);
   assert.equal(clampWorkerCount(12), 6);
+  assert.equal(clampWorkerCount(6, 4), 4);
+  assert.equal(clampWorkerCount(5, 4), 4);
+  assert.equal(clampWorkerCount(2, 4), 2);
   assert.equal(clampWorkerCount(Number.NaN), 1);
+});
+
+test('resolveWorkerCounters stays synced across idle, active, and stale telemetry states', () => {
+  const staleTelemetry = computePerformanceMetrics({
+    analyzedCount: 2,
+    totalCount: 10,
+    elapsedMs: 5000,
+    configuredWorkers: 2,
+    cacheEnabled: false,
+    cacheHits: 0,
+    cacheMisses: 0,
+    engineId: 'sf',
+    hashMb: 16,
+    depth: 14,
+    workers: [
+      { workerId: 1, status: 'analyzing', gameId: 'g1', ply: 1, totalPlies: 20, nps: 1000, positionsDone: 1, cacheHits: 0 },
+      { workerId: 2, status: 'analyzing', gameId: 'g2', ply: 1, totalPlies: 20, nps: 1000, positionsDone: 1, cacheHits: 0 },
+    ],
+  });
+
+  // Idle: always 0 active, denominator follows live configuredWorkers (not stale telemetry)
+  assert.deepEqual(
+    resolveWorkerCounters({
+      configuredWorkers: 4,
+      maxWorkers: 4,
+      isAnalyzing: false,
+      telemetry: staleTelemetry,
+    }),
+    { activeWorkers: 0, configuredWorkers: 4 }
+  );
+
+  // Active: activeWorkers clamped to configuredWorkers, denominator follows live setting
+  assert.deepEqual(
+    resolveWorkerCounters({
+      configuredWorkers: 3,
+      maxWorkers: 6,
+      isAnalyzing: true,
+      telemetry: staleTelemetry,
+    }),
+    { activeWorkers: 2, configuredWorkers: 3 }
+  );
+
+  // Saved mobile preference above max 4 clamps cleanly to 4
+  assert.deepEqual(
+    resolveWorkerCounters({
+      configuredWorkers: 6,
+      maxWorkers: 4,
+      isAnalyzing: false,
+      telemetry: null,
+    }),
+    { activeWorkers: 0, configuredWorkers: 4 }
+  );
 });
 
 test('buildPositionCacheKey encodes FEN (5 fields), depth, engineVersion, threads, hashMb, multiPv', () => {
@@ -255,5 +362,36 @@ test('resolvePerformancePanelDisplay enforces idle hidden, embedded in fetch pan
     telemetry: null,
   });
   assert.equal(dismissedFetch.mode, 'embedded');
+
+  // 7. Live configuredWorkers always wins over stale telemetry denominator; idle forces activeWorkers to 0
+  const syncedOverride = resolvePerformancePanelDisplay({
+    isFetchPanelOpen: true,
+    isAnalyzing: false,
+    hasRunAnalysisInSession: true,
+    isDismissed: false,
+    completedCount: 5,
+    totalToAnalyze: 5,
+    configuredWorkers: 4,
+    telemetry: {
+      analyzedCount: 5,
+      totalCount: 5,
+      elapsedMs: 10000,
+      avgSecPerGame: 2,
+      gamesPerHour: 1800,
+      etaSeconds: 0,
+      activeWorkers: 2,
+      configuredWorkers: 2,
+      totalNps: 500000,
+      cacheEnabled: false,
+      cacheHits: 0,
+      cacheMisses: 0,
+      engineId: 'sf',
+      hashMb: 16,
+      depth: 14,
+      workers: [],
+    },
+  });
+  assert.equal(syncedOverride.configuredWorkers, 4);
+  assert.equal(syncedOverride.activeWorkers, 0);
 });
 

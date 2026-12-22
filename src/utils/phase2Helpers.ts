@@ -4,6 +4,7 @@ import {
   AppLanguage,
   GamePhase,
   GlobalPlatformScope,
+  RatedFilterMode,
   TacticalSubTheme,
   TimeClass,
   TrainingPuzzle,
@@ -17,16 +18,17 @@ const ALL_TIME_CLASSES_COUNT = 4;
 
 /**
  * Formats a concise single-line summary for the collapsible Global Scope Filter Bar.
- * Example (AR): "الكل (261) • جميع الأوقات" or "Lichess (42) • Rapid"
- * Example (EN): "All (261) • All Time Controls" or "Chess.com (18) • Rapid, Blitz"
+ * Example (AR): "الكل (261) • جميع الأوقات" or "Lichess (42) • سريع • المصنفة فقط"
+ * Example (EN): "All (261) • All Times" or "Chess.com (18) • Rapid, Blitz • Rated Only"
  */
 export function formatScopeFilterSummary(params: {
   platformScope: GlobalPlatformScope;
   timeClasses: TimeClass[];
+  ratedFilter?: RatedFilterMode;
   filteredCount: number;
   language: AppLanguage;
 }): string {
-  const { platformScope, timeClasses, filteredCount, language } = params;
+  const { platformScope, timeClasses, ratedFilter, filteredCount, language } = params;
   const isAr = language === 'ar';
 
   const platformLabel =
@@ -49,7 +51,18 @@ export function formatScopeFilterSummary(params: {
         .map((tc) => formatTimeClassLabel(tc, language))
         .join(isAr ? '، ' : ', ');
 
-  return `${platformLabel} (${filteredCount}) • ${timeLabel}`;
+  const ratedSuffix =
+    ratedFilter === 'rated'
+      ? isAr
+        ? ' • المصنفة فقط'
+        : ' • Rated Only'
+      : ratedFilter === 'unrated'
+      ? isAr
+        ? ' • غير المصنفة فقط'
+        : ' • Unrated Only'
+      : '';
+
+  return `${platformLabel} (${filteredCount}) • ${timeLabel}${ratedSuffix}`;
 }
 
 export type OpeningColorFilter = 'all' | 'white' | 'black';

@@ -4,6 +4,7 @@ import {
   MoveClassification,
   TrainingPuzzle,
 } from '../types/chess';
+import { inferRatedFromPgn } from '../utils/ratedFilter';
 
 const VALID_CLASSIFICATIONS: Readonly<Record<string, MoveClassification>> = {
   book: 'Book',
@@ -51,14 +52,32 @@ export function normalizeLegacyAnalyzedGame(game: AnalyzedGame): {
     }
     return m;
   });
+  let nextGame: AnalyzedGame = game;
+  if (migrated) {
+    nextGame = {
+      ...nextGame,
+      moves: normalizedMoves,
+    };
+  }
+  if (
+    typeof nextGame.rated !== 'boolean' &&
+    typeof nextGame.pgn === 'string' &&
+    nextGame.pgn.trim()
+  ) {
+    const inferredRated = inferRatedFromPgn(nextGame.pgn);
+    if (typeof inferredRated === 'boolean') {
+      nextGame = {
+        ...nextGame,
+        rated: inferredRated,
+      };
+      migrated = true;
+    }
+  }
   if (!migrated) {
     return { game, migrated: false };
   }
   return {
-    game: {
-      ...game,
-      moves: normalizedMoves,
-    },
+    game: nextGame,
     migrated: true,
   };
 }

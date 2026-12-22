@@ -36,6 +36,7 @@ import {
   GreatMoveSpecialKind,
   isTrivialEqualRecapture,
 } from './greatMove';
+import { inferRatedFromPgn, inferRatedFromPgnHeaders } from './ratedFilter';
 
 export interface RawPlyEvaluation {
   /** Centipawns from White's perspective */
@@ -67,6 +68,7 @@ export interface RawLichessGameInput {
   winner?: 'white' | 'black';
   status: string;
   speed: GameSpeed;
+  rated?: boolean;
   createdAt: number;
   eco: string;
   openingName: string;
@@ -627,6 +629,11 @@ export function buildAnalyzedGame(
       ? 'fallback'
       : 'stockfish');
 
+  const resolvedRated =
+    typeof raw.rated === 'boolean'
+      ? raw.rated
+      : inferRatedFromPgn(raw.pgn || '');
+
   return {
     gameId: raw.gameId,
     platform,
@@ -639,6 +646,7 @@ export function buildAnalyzedGame(
     result,
     termination: raw.status || 'normal',
     speed: timeClass,
+    ...(typeof resolvedRated === 'boolean' ? { rated: resolvedRated } : {}),
     createdAt: raw.createdAt,
     eco: raw.eco || 'A00',
     openingName: raw.openingName || 'افتتاحية غير مصنفة',
@@ -827,6 +835,10 @@ export function parseLichessNdjsonObject(
     winner: obj.winner,
     status: obj.status || 'normal',
     speed,
+    rated:
+      typeof obj.rated === 'boolean'
+        ? obj.rated
+        : inferRatedFromPgn(obj.pgn || '') ?? true,
     createdAt: Number(obj.createdAt) || Date.now(),
     eco: obj.opening?.eco || 'A00',
     openingName: obj.opening?.name || 'Standard Opening',
@@ -988,6 +1000,8 @@ export function parseMultiGamePgnText(
       }
     }
 
+    const inferredRated = inferRatedFromPgnHeaders(headers);
+
     results.push({
       gameId,
       platform: detectedPlatform,
@@ -1000,6 +1014,7 @@ export function parseMultiGamePgnText(
       winner,
       status: headers.Termination || 'normal',
       speed,
+      ...(typeof inferredRated === 'boolean' ? { rated: inferredRated } : {}),
       createdAt,
       eco: headers.ECO || 'B00',
       openingName: headers.Opening || headers.ECOUrl?.split('/').pop()?.replace(/-/g, ' ') || 'افتتاحية PGN',

@@ -67,9 +67,15 @@ export const CourseBuilderModal: React.FC<CourseBuilderModalProps> = ({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
 
-  // Sync modal defaults when reopened
+  // Sync modal defaults when reopened; abort in-flight generation if closed (e.g. hardware Back)
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      if (abortControllerRef.current) {
+        abortControllerRef.current.abort();
+        abortControllerRef.current = null;
+      }
+      return;
+    }
     setStep(existingAdoptedCourse ? 'confirm_replace' : 'configure');
     setSelectedColor(defaultUserColor);
     setSelectedBracket(recommendedBracket.bracket);

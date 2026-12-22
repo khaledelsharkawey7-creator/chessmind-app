@@ -20,6 +20,7 @@ import {
 export interface ParallelBatchRunOptions {
   gamesQueue: RawLichessGameInput[];
   workerCount: number;
+  maxWorkers?: number;
   depth: number;
   usePositionCache: boolean;
   isPaused: () => boolean;
@@ -71,7 +72,10 @@ export class ParallelStockfishPool {
 
     const queue = [...options.gamesQueue];
     const totalCount = queue.length;
-    const configuredWorkers = clampWorkerCount(options.workerCount);
+    const configuredWorkers = clampWorkerCount(
+      options.workerCount,
+      options.maxWorkers ?? 6
+    );
     // Never spawn more workers than games needing local Stockfish analysis
     const localGamesCount = queue.filter(
       (g) => !g.lichessPlyEvals || g.lichessPlyEvals.length === 0
@@ -110,7 +114,7 @@ export class ParallelStockfishPool {
         analyzedCount: completedCount,
         totalCount,
         elapsedMs: Date.now() - startTimeMs,
-        configuredWorkers: effectiveWorkerCount,
+        configuredWorkers,
         cacheEnabled: options.usePositionCache,
         cacheHits,
         cacheMisses,

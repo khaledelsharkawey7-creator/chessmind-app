@@ -152,12 +152,25 @@ jobs:
         id: version
         run: |
           set -euo pipefail
-          VERSION_CODE=16
-          VERSION_NAME="1.1.0"
-          if [ "$VERSION_CODE" -le 15 ]; then
-            echo "ERROR: versionCode ($VERSION_CODE) must be strictly > 15" >&2
+          VERSION_NAME="$(node -p "require('./package.json').version")"
+          if [ -z "$VERSION_NAME" ]; then
+            echo "ERROR: Could not read version from package.json" >&2
             exit 1
           fi
+          # v1.0.7 shipped with versionCode 17 (run #7) and v1.1.0 accidentally regressed to 16 (run #8).
+          # Guarantee strictly monotonic versionCode >= 18 on run #9 and beyond.
+          BASE_VERSION_CODE=18
+          RUN_VERSION_CODE=$((9 + GITHUB_RUN_NUMBER))
+          if [ "$RUN_VERSION_CODE" -gt "$BASE_VERSION_CODE" ]; then
+            VERSION_CODE="$RUN_VERSION_CODE"
+          else
+            VERSION_CODE="$BASE_VERSION_CODE"
+          fi
+          if [ "$VERSION_CODE" -le 17 ]; then
+            echo "ERROR: versionCode ($VERSION_CODE) must be strictly > 17 (highest previous release)" >&2
+            exit 1
+          fi
+          echo "Resolved release version: v${VERSION_NAME} (versionCode ${VERSION_CODE})"
           echo "code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
           echo "name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
 
@@ -196,7 +209,7 @@ jobs:
           chmod +x gradlew
           ./gradlew assembleRelease -PversionCode=${{ steps.version.outputs.code }} -PversionName=${{ steps.version.outputs.name }}
 
-      - name: Verify libstockfish.so and APK signing certificate
+      - name: Verify libstockfish.so, APK version metadata, and signing certificate
         run: |
           set -euo pipefail
           APK_PATH="android/app/build/outputs/apk/release/app-release.apk"
@@ -206,8 +219,9 @@ jobs:
           fi
           unzip -l "$APK_PATH" | grep -E "lib/arm64-v8a/libstockfish\.so"
 
-          APKSIGNER="$(ls -1d "${ANDROID_HOME}/build-tools/"*/apksigner 2>/dev/null | sort -V | tail -n 1 || true)"
-          if [ -z "$APKSIGNER" ] || [ ! -x "$APKSIGNER" ]; then
+          BUILD_TOOLS_DIR="$(ls -1d "${ANDROID_HOME}/build-tools/"* 2>/dev/null | sort -V | tail -n 1 || true)"
+          APKSIGNER="${BUILD_TOOLS_DIR}/apksigner"
+          if [ -z "$BUILD_TOOLS_DIR" ] || [ ! -x "$APKSIGNER" ]; then
             echo "ERROR: apksigner not found in ANDROID_HOME=${ANDROID_HOME:-}" >&2
             exit 1
           fi
@@ -217,6 +231,14 @@ jobs:
           if ! echo "$VERIFY_OUT" | tr -d ':' | tr '[:upper:]' '[:lower:]' | grep -q "$EXPECTED_SHA256"; then
             echo "ERROR: APK signing certificate SHA-256 does not match expected fingerprint!" >&2
             exit 1
+          fi
+
+          AAPT2="${BUILD_TOOLS_DIR}/aapt2"
+          if [ -x "$AAPT2" ]; then
+            BADGING="$("$AAPT2" dump badging "$APK_PATH" | head -n 3)"
+            echo "$BADGING"
+            echo "$BADGING" | grep -q "versionCode='${{ steps.version.outputs.code }}'"
+            echo "$BADGING" | grep -q "versionName='${{ steps.version.outputs.name }}'"
           fi
 
       - name: Prepare APK files
@@ -236,12 +258,19 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          set -euo pipefail
           TAG="v${{ steps.version.outputs.name }}"
           APK_FILE="ChessMind-${TAG}.apk"
-          gh release create "$TAG" "$APK_FILE" \
-            --title "ChessMind $TAG" \
-            --notes "Automated signed Android release build #${GITHUB_RUN_NUMBER} (versionCode ${{ steps.version.outputs.code }})" \
-            --latest
+          NOTES="Automated signed Android release build #${GITHUB_RUN_NUMBER} (versionCode ${{ steps.version.outputs.code }})"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$APK_FILE" --clobber
+            gh release edit "$TAG" --title "ChessMind $TAG" --notes "$NOTES" --latest
+          else
+            gh release create "$TAG" "$APK_FILE" \
+              --title "ChessMind $TAG" \
+              --notes "$NOTES" \
+              --latest
+          fi
 
       - name: Clean up temporary keystore
         if: always()

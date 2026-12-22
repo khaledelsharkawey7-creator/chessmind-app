@@ -31,6 +31,7 @@ interface AnalysisPerformancePanelProps {
   progressText: string;
   telemetry: AnalysisPerformanceSnapshot | null;
   depth?: number;
+  activeWorkers?: number;
   configuredWorkers: number;
   completedCount: number;
   totalToAnalyze: number;
@@ -50,6 +51,7 @@ export const AnalysisPerformancePanel: React.FC<AnalysisPerformancePanelProps> =
   progressText,
   telemetry,
   depth = 14,
+  activeWorkers: activeWorkersProp,
   configuredWorkers,
   completedCount,
   totalToAnalyze,
@@ -73,8 +75,13 @@ export const AnalysisPerformancePanel: React.FC<AnalysisPerformancePanelProps> =
   const total = telemetry?.totalCount ?? totalToAnalyze;
   const pct = total > 0 ? Math.min(100, Math.round((analyzed / total) * 100)) : 0;
   const activeDepth = telemetry?.depth ?? depth;
-  const activeWorkers = telemetry?.activeWorkers ?? 0;
-  const maxWorkers = telemetry?.configuredWorkers ?? configuredWorkers;
+  const maxWorkers = configuredWorkers;
+  const activeWorkers =
+    typeof activeWorkersProp === 'number'
+      ? Math.max(0, Math.min(maxWorkers, activeWorkersProp))
+      : isAnalyzing
+      ? Math.max(0, Math.min(maxWorkers, telemetry?.activeWorkers ?? 0))
+      : 0;
 
   const renderDetailedBody = (showHeader: boolean) => (
     <div

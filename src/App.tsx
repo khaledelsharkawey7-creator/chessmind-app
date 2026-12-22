@@ -1,4 +1,6 @@
-import React, { startTransition, useEffect, useMemo, useRef, useState } from 'react';
+import React, { startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Capacitor } from '@capacitor/core';
+import { App as CapacitorApp } from '@capacitor/app';
 import {
   AlertCircle,
   ArrowUpRight,
@@ -38,6 +40,7 @@ import {
   GamePhase,
   GameSpeed,
   GlobalPlatformScope,
+  RatedFilterMode,
   TacticalSubTheme,
   TimeClass,
   TrainingPuzzle,
@@ -99,9 +102,11 @@ import {
   AnalysisPerformanceSnapshot,
   clampWorkerCount,
   computePerformanceMetrics,
-  getDefaultWorkerCount,
+  detectIsMobileDevice,
+  getWorkerLimits,
   prepareNewestFirstQueue,
   resolvePerformancePanelDisplay,
+  resolveWorkerCounters,
 } from './utils/analysisPoolConfig';
 import {
   buildAnalyzedGame,
@@ -127,14 +132,14 @@ import {
 import { ExplorerBoardView } from './components/ExplorerBoardView';
 import { PersonalOpeningTreeView } from './components/PersonalOpeningTreeView';
 import { OpeningsTrainerView } from './components/OpeningsTrainerView';
-import { PWAInstallButton } from './components/PWAInstallButton';
 import { ChessPieceSvg } from './components/ChessPiecesSvg';
 import { AnalysisPerformancePanel } from './components/AnalysisPerformancePanel';
 import { ChessMindLogo } from './components/ChessMindLogo';
 import { DailyReadinessCard } from './components/DailyReadinessCard';
 import { AppUpdateModal } from './components/AppUpdateModal';
 import { MoveClassificationsSummaryCard } from './components/MoveClassificationsSummaryCard';
-import { formatScopeFilterSummary } from './utils/phase2Helpers';
+import { formatScopeFilterSummary, OpeningColorFilter } from './utils/phase2Helpers';
+import { CoachInsightAction } from './utils/coachInsightsEngine';
 import { playBatchCompleteChime } from './utils/chessSound';
 import {
   BOARD_PALETTES,
@@ -142,6 +147,13 @@ import {
   useBoardAppearance,
 } from './utils/boardPolish';
 import { buildPlayerCoachProfile } from './utils/playerCoachProfile';
+import { matchesRatedFilter } from './utils/ratedFilter';
+import {
+  AppBackStateSnapshot,
+  computeAppBackDepth,
+  resolveBackAction,
+  resolveRootBackPress,
+} from './utils/backNavigation';
 
 type MainTab =
   | 'overview'
@@ -216,7 +228,8 @@ export default function App() {
     [games, puzzles, linkedUsernames]
   );
   const [maxGames, setMaxGames] = useState<number>(0); // 0 = Full Archive (no limit)
-  const [fetchSpeeds, setFetchSpeeds] = useState<TimeClass[]>(['rapid', 'blitz']);
+  const [fetchSpeeds, setFetchSpeeds] = useState<TimeClass[]>(['rapid']);
+  const [fetchRatedFilter, setFetchRatedFilter] = useState<RatedFilterMode>('all');
   const [selectedColor, setSelectedColor] = useState<'all' | 'white' | 'black'>(
     'all'
   );
@@ -248,23 +261,30 @@ export default function App() {
     [language, engineRuntimeStatus, stockfishDepth]
   );
 
-  // Parallel Engine Settings (Workers 1..6, default min(4, hc-2), Position Cache OFF by default)
-  const defaultWorkerCount = useMemo(
+  // Device-aware Parallel Engine Settings (Mobile: default 2, range 1..4; Desktop: default 2, range 1..6)
+  const workerLimits = useMemo(
     () =>
-      getDefaultWorkerCount(
-        typeof navigator !== 'undefined' ? navigator.hardwareConcurrency : 4
+      getWorkerLimits(
+        detectIsMobileDevice({
+          isNativeMobile: nativeBackgroundAnalysis.isNativeAndroid(),
+        })
       ),
     []
   );
+  const defaultWorkerCount = workerLimits.defaultWorkers;
   const [workerCount, setWorkerCount] = useState<number>(defaultWorkerCount);
+  const workerCountRef = useRef<number>(workerCount);
+  workerCountRef.current = workerCount;
   const [usePositionCache, setUsePositionCache] = useState<boolean>(false);
   const [cachedPositionsCount, setCachedPositionsCount] = useState<number>(0);
 
-  // Global Scope Bar State (Platform Mode + Multi-Select Time Controls)
+  // Global Scope Bar State (Platform Mode + Multi-Select Time Controls + Rated Filter)
   const [globalPlatformScope, setGlobalPlatformScope] =
     useState<GlobalPlatformScope>('all');
   const [globalTimeClasses, setGlobalTimeClasses] =
     useState<TimeClass[]>(ALL_TIME_CLASSES);
+  const [globalRatedFilter, setGlobalRatedFilter] =
+    useState<RatedFilterMode>('all');
 
   // Analysis Batch Execution State + Screen Wake Lock API + Live Telemetry
   const [isAnalyzing, setIsAnalyzing] = useState<boolean>(false);
@@ -330,6 +350,14 @@ export default function App() {
   const [visualTab, setVisualTab] = useState<MainTab>('overview');
   const [isNavDrawerOpen, setIsNavDrawerOpen] = useState<boolean>(false);
   const [isScopeBarExpanded, setIsScopeBarExpanded] = useState<boolean>(false);
+  const [isStartupHydrated, setIsStartupHydrated] = useState<boolean>(false);
+  const [openingsBackDepth, setOpeningsBackDepth] = useState<number>(0);
+  const openingsBackHandlerRef = useRef<(() => boolean) | null>(null);
+  const [exitPromptToast, setExitPromptToast] = useState<boolean>(false);
+  const lastRootBackPressMsRef = useRef<number | null>(null);
+  const programmaticBackTargetRef = useRef<number | null>(null);
+  const currentHistoryDepthRef = useRef<number>(-1);
+  const [hasWebUserGesture, setHasWebUserGesture] = useState<boolean>(false);
   const [completionToast, setCompletionToast] = useState<{
     message: string;
   } | null>(null);
@@ -337,6 +365,26 @@ export default function App() {
     game: AnalyzedGame;
     initialPly?: number;
   } | null>(null);
+
+  const registerOpeningsBackHandler = useCallback(
+    (handler: (() => boolean) | null, depth: number) => {
+      openingsBackHandlerRef.current = handler;
+      setOpeningsBackDepth(depth);
+    },
+    []
+  );
+
+  // Single source of truth for active/configured worker counts across Settings & Performance card
+  const workerCounters = useMemo(
+    () =>
+      resolveWorkerCounters({
+        configuredWorkers: workerCount,
+        maxWorkers: workerLimits.maxWorkers,
+        isAnalyzing,
+        telemetry: analysisTelemetry,
+      }),
+    [workerCount, workerLimits.maxWorkers, isAnalyzing, analysisTelemetry]
+  );
 
   const navigateToTab = (tab: MainTab) => {
     setVisualTab(tab);
@@ -362,6 +410,46 @@ export default function App() {
     title: string;
     puzzles: TrainingPuzzle[];
   } | null>(null);
+  const [openingsFilterRequest, setOpeningsFilterRequest] = useState<{
+    query: string;
+    color: OpeningColorFilter;
+    nonce: number;
+  } | null>(null);
+
+  const handleCoachInsightAction = useCallback(
+    (action: CoachInsightAction) => {
+      switch (action.kind) {
+        case 'open_opening':
+          setOpeningsFilterRequest({
+            query: action.eco || action.openingName,
+            color: action.color,
+            nonce: Date.now(),
+          });
+          navigateToTab('openings');
+          break;
+        case 'open_openings_trainer':
+          navigateToTab('openings_trainer');
+          break;
+        case 'open_tactics_phase':
+          setWarmupMode(false);
+          setCustomTrainingSession(null);
+          setPuzzleFilterTheme('all');
+          setPuzzleFilterPhase(action.phase);
+          navigateToTab('tactics');
+          break;
+        case 'open_games_drawer':
+          setGamesDrawer({
+            title:
+              languageRef.current === 'ar'
+                ? action.drawerTitleAr
+                : action.drawerTitleEn,
+            gameIds: action.gameIds,
+          });
+          break;
+      }
+    },
+    []
+  );
 
   // Close Navigation Drawer on Escape key
   useEffect(() => {
@@ -396,6 +484,15 @@ export default function App() {
     }, 8000);
     return () => window.clearTimeout(timer);
   }, [completionToast]);
+
+  // Auto-dismiss "press back again to exit" toast after 2 seconds
+  useEffect(() => {
+    if (!exitPromptToast) return;
+    const timer = window.setTimeout(() => {
+      setExitPromptToast(false);
+    }, 2000);
+    return () => window.clearTimeout(timer);
+  }, [exitPromptToast]);
 
   // Drill-down modal for clickable statistical numbers
   const [gamesDrawer, setGamesDrawer] = useState<{
@@ -485,7 +582,7 @@ export default function App() {
   };
 
   const handleWorkerCountChange = (nextCount: number) => {
-    const clamped = clampWorkerCount(nextCount);
+    const clamped = clampWorkerCount(nextCount, workerLimits.maxWorkers);
     setWorkerCount(clamped);
     saveMetaValue('analysis_worker_count', clamped);
   };
@@ -551,7 +648,10 @@ export default function App() {
       analyzedCount: status.overallCompleted ?? status.completedCount ?? 0,
       totalCount: overallTotal,
       elapsedMs,
-      configuredWorkers: Math.max(1, status.threads || 1),
+      configuredWorkers: clampWorkerCount(
+        workerCountRef.current,
+        workerLimits.maxWorkers
+      ),
       cacheEnabled: Boolean(ctx?.useCache),
       cacheHits: status.cacheHits ?? 0,
       cacheMisses: status.cacheMisses ?? 0,
@@ -997,7 +1097,7 @@ export default function App() {
 
   /**
    * Parallel Batch Analysis Engine:
-   * - Runs `workerCount` (1..6, default min(4, hc-2)) independent Stockfish Web Workers (`Threads=1`, `MultiPV=1`, `Depth 19`).
+   * - Runs `workerCount` (Mobile: 1..4, Desktop: 1..6, default 2) independent Stockfish Web Workers (`Threads=1`, `MultiPV=1`).
    * - Whole game per worker with `ucinewgame` at the start of every game.
    * - Newest-first persistent queue in IndexedDB with Auto-Save per game, Pause/Resume, Auto-Resume, and non-blocking incremental UI updates.
    */
@@ -1017,7 +1117,8 @@ export default function App() {
     const basePuzzles = options?.knownSavedPuzzles ?? puzzles;
     const activeDepth = options?.depthOverride ?? stockfishDepth;
     const activeWorkers = clampWorkerCount(
-      options?.workerCountOverride ?? workerCount
+      options?.workerCountOverride ?? workerCount,
+      workerLimits.maxWorkers
     );
     const activeUseCache = options?.useCacheOverride ?? usePositionCache;
     const activeUsername =
@@ -1262,6 +1363,7 @@ export default function App() {
       batchResult = await parallelStockfishPool.runBatch({
         gamesQueue: toProcess,
         workerCount: activeWorkers,
+        maxWorkers: workerLimits.maxWorkers,
         depth: activeDepth,
         usePositionCache: activeUseCache,
         isPaused: () => isPausedRef.current,
@@ -1400,6 +1502,7 @@ export default function App() {
     hasCheckedAutoResumeRef.current = true;
 
     (async () => {
+      try {
       const resetResult = await checkAndResetDataForNewAppVersion();
       if (resetResult.didReset) {
         await nativeBackgroundAnalysis.stop(true);
@@ -1453,7 +1556,13 @@ export default function App() {
         languageRef.current = savedLang;
         setLanguage(savedLang);
       }
-      const resolvedWorkers = clampWorkerCount(savedWorkerCount);
+      const resolvedWorkers = clampWorkerCount(
+        savedWorkerCount,
+        workerLimits.maxWorkers
+      );
+      if (savedWorkerCount !== resolvedWorkers) {
+        void saveMetaValue('analysis_worker_count', resolvedWorkers);
+      }
       setWorkerCount(resolvedWorkers);
       setUsePositionCache(Boolean(savedUseCache));
       setCachedPositionsCount(savedCacheCount);
@@ -1521,6 +1630,9 @@ export default function App() {
           clearAnalysisSession();
         }
       }
+      } finally {
+        setIsStartupHydrated(true);
+      }
     })();
   }, []);
 
@@ -1569,6 +1681,7 @@ export default function App() {
           maxGames,
           speeds: activeFetchSpeeds,
           color: selectedColor,
+          ratedFilter: fetchRatedFilter,
           periodDays,
           stockfishDepth,
         },
@@ -1596,6 +1709,7 @@ export default function App() {
             maxGames,
             speeds: activeFetchSpeeds,
             color: selectedColor,
+            ratedFilter: fetchRatedFilter,
             periodDays: periodDays === 'all' ? 0 : periodDays,
             stockfishDepth,
           },
@@ -1682,6 +1796,7 @@ export default function App() {
           maxGames,
           speeds: activeFetchSpeeds,
           color: selectedColor,
+          ratedFilter: fetchRatedFilter,
           periodDays,
           stockfishDepth,
           isSyncLatest: true,
@@ -1712,6 +1827,7 @@ export default function App() {
             maxGames,
             speeds: activeFetchSpeeds,
             color: selectedColor,
+            ratedFilter: fetchRatedFilter,
             periodDays: 30,
             stockfishDepth,
             sinceTimestampMs:
@@ -1798,7 +1914,10 @@ export default function App() {
     setChessComUsername('');
     setGlobalPlatformScope('all');
     setGlobalTimeClasses(ALL_TIME_CLASSES);
-    setFetchSpeeds(['rapid', 'blitz']);
+    setGlobalRatedFilter('all');
+    setFetchSpeeds(['rapid']);
+    setFetchRatedFilter('all');
+    setWorkerCount(workerLimits.defaultWorkers);
     setSelectedColor('all');
     setActiveTab('overview');
     setIsFetchPanelOpen(true);
@@ -1860,6 +1979,7 @@ export default function App() {
           maxGames,
           speeds: ['rapid'],
           color: selectedColor,
+          ratedFilter: fetchRatedFilter,
           periodDays,
           stockfishDepth,
         },
@@ -1877,6 +1997,7 @@ export default function App() {
             maxGames,
             speeds: ['rapid'],
             color: selectedColor,
+            ratedFilter: fetchRatedFilter,
             periodDays: periodDays === 'all' ? 0 : periodDays,
             stockfishDepth,
           },
@@ -2001,6 +2122,7 @@ export default function App() {
             : undefined,
         status: game.termination,
         speed: game.speed,
+        ...(typeof game.rated === 'boolean' ? { rated: game.rated } : {}),
         createdAt: game.createdAt,
         eco: game.eco,
         openingName: game.openingName,
@@ -2071,6 +2193,9 @@ export default function App() {
         if (selectedColor !== 'all' && g.userColor !== selectedColor) {
           return false;
         }
+        if (!matchesRatedFilter(g.rated, globalRatedFilter)) {
+          return false;
+        }
         return true;
       })
       .sort((a, b) => b.createdAt - a.createdAt);
@@ -2078,6 +2203,7 @@ export default function App() {
     games,
     globalPlatformScope,
     globalTimeClasses,
+    globalRatedFilter,
     selectedColor,
   ]);
 
@@ -2241,11 +2367,263 @@ export default function App() {
       formatScopeFilterSummary({
         platformScope: globalPlatformScope,
         timeClasses: globalTimeClasses,
+        ratedFilter: globalRatedFilter,
         filteredCount: filteredGames.length,
         language,
       }),
-    [globalPlatformScope, globalTimeClasses, filteredGames.length, language]
+    [globalPlatformScope, globalTimeClasses, globalRatedFilter, filteredGames.length, language]
   );
+
+  const hasTacticsSubMode = warmupMode || customTrainingSession !== null;
+  const backSnapshot: AppBackStateSnapshot = useMemo(
+    () => ({
+      hasUpdateModal: availableUpdate !== null,
+      isNavDrawerOpen,
+      hasGamesDrawer: gamesDrawer !== null,
+      hasSelectedGame: selectedGameForAnalysis !== null,
+      isFetchPanelOpen,
+      activeTab,
+      openingsInnerDepth: openingsBackDepth,
+      isScopeBarExpanded: isScopeBarExpanded && showStatisticalScopeBar,
+      hasTacticsSubMode,
+    }),
+    [
+      availableUpdate,
+      isNavDrawerOpen,
+      gamesDrawer,
+      selectedGameForAnalysis,
+      isFetchPanelOpen,
+      activeTab,
+      openingsBackDepth,
+      isScopeBarExpanded,
+      showStatisticalScopeBar,
+      hasTacticsSubMode,
+    ]
+  );
+
+  const backSnapshotRef = useRef<AppBackStateSnapshot>(backSnapshot);
+  backSnapshotRef.current = backSnapshot;
+
+  const currentBackDepth = useMemo(
+    () => computeAppBackDepth(backSnapshot),
+    [backSnapshot]
+  );
+
+  const executeBackStep = useCallback((options?: { allowNativeExit?: boolean }) => {
+    const action = resolveBackAction(backSnapshotRef.current);
+
+    if (action === 'root_back') {
+      const outcome = resolveRootBackPress({
+        nowMs: Date.now(),
+        lastRootBackPressMs: lastRootBackPressMsRef.current,
+        windowMs: 2000,
+      });
+      if (outcome.action === 'warn') {
+        lastRootBackPressMsRef.current = outcome.nextTimestampMs;
+        setExitPromptToast(true);
+      } else {
+        lastRootBackPressMsRef.current = null;
+        setExitPromptToast(false);
+        if (options?.allowNativeExit && Capacitor.isNativePlatform()) {
+          void CapacitorApp.exitApp().catch(() => {});
+        }
+      }
+      return;
+    }
+
+    lastRootBackPressMsRef.current = null;
+    setExitPromptToast(false);
+
+    switch (action) {
+      case 'close_update_modal':
+        setAvailableUpdate(null);
+        break;
+      case 'close_nav_drawer':
+        setIsNavDrawerOpen(false);
+        break;
+      case 'close_games_drawer':
+        setGamesDrawer(null);
+        break;
+      case 'close_game_analysis':
+        startTransition(() => setSelectedGameForAnalysis(null));
+        break;
+      case 'close_fetch_panel':
+        setIsFetchPanelOpen(false);
+        break;
+      case 'openings_inner_back':
+        if (openingsBackHandlerRef.current) {
+          const handled = openingsBackHandlerRef.current();
+          if (!handled) {
+            setVisualTab('overview');
+            startTransition(() => setActiveTab('overview'));
+          }
+        } else {
+          setVisualTab('overview');
+          startTransition(() => setActiveTab('overview'));
+        }
+        break;
+      case 'collapse_scope_bar':
+        setIsScopeBarExpanded(false);
+        break;
+      case 'exit_tactics_submode':
+        setWarmupMode(false);
+        setCustomTrainingSession(null);
+        break;
+      case 'return_to_overview':
+        setVisualTab('overview');
+        startTransition(() => setActiveTab('overview'));
+        break;
+    }
+  }, []);
+
+  // Native Android / Capacitor hardware Back button listener
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform()) return;
+
+    let disposed = false;
+    let listenerHandle: { remove: () => Promise<void> } | null = null;
+
+    void CapacitorApp.addListener('backButton', () => {
+      if (!disposed) {
+        executeBackStep({ allowNativeExit: true });
+      }
+    })
+      .then((handle) => {
+        if (disposed) {
+          void handle.remove().catch(() => {});
+        } else {
+          listenerHandle = handle;
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      disposed = true;
+      void listenerHandle?.remove().catch(() => {});
+    };
+  }, [executeBackStep]);
+
+  // Capture first real user gesture on Web so Chrome allows pushing the root sentinel entry
+  useEffect(() => {
+    if (Capacitor.isNativePlatform() || hasWebUserGesture) return;
+
+    const markGesture = () => {
+      setHasWebUserGesture(true);
+    };
+    window.addEventListener('pointerdown', markGesture, { once: true, passive: true });
+    window.addEventListener('keydown', markGesture, { once: true, passive: true });
+    return () => {
+      window.removeEventListener('pointerdown', markGesture);
+      window.removeEventListener('keydown', markGesture);
+    };
+  }, [hasWebUserGesture]);
+
+  // Web browser history / popstate fallback synced cleanly to in-app navigation depth
+  // Uses depth -1 as the exit sentinel beneath root depth 0 so pressing Back at root shows the exit toast.
+  useEffect(() => {
+    if (Capacitor.isNativePlatform() || !isStartupHydrated) return;
+
+    const currentState = window.history.state;
+    const isManaged =
+      currentState &&
+      typeof currentState === 'object' &&
+      currentState.__cmNav === true &&
+      typeof currentState.__cmDepth === 'number';
+
+    if (!isManaged) {
+      window.history.replaceState(
+        { __cmNav: true, __cmDepth: -1 },
+        '',
+        window.location.href
+      );
+      currentHistoryDepthRef.current = -1;
+    } else {
+      currentHistoryDepthRef.current = currentState.__cmDepth;
+    }
+  }, [isStartupHydrated]);
+
+  useEffect(() => {
+    if (Capacitor.isNativePlatform() || !isStartupHydrated) return;
+
+    if (exitPromptToast) {
+      if (currentBackDepth === 0) {
+        // Keep history at -1 during the 2s exit window so a second Back press exits naturally
+        return;
+      }
+      setExitPromptToast(false);
+      lastRootBackPressMsRef.current = null;
+    }
+
+    if (!hasWebUserGesture && currentBackDepth === 0) {
+      return;
+    }
+
+    const prevDepth = currentHistoryDepthRef.current;
+    const targetDepth = currentBackDepth;
+    if (targetDepth > prevDepth) {
+      for (let d = prevDepth + 1; d <= targetDepth; d++) {
+        window.history.pushState(
+          { __cmNav: true, __cmDepth: d },
+          '',
+          window.location.href
+        );
+      }
+      currentHistoryDepthRef.current = targetDepth;
+    } else if (targetDepth < prevDepth) {
+      const delta = prevDepth - targetDepth;
+      programmaticBackTargetRef.current = targetDepth;
+      currentHistoryDepthRef.current = targetDepth;
+      window.history.go(-delta);
+    }
+  }, [currentBackDepth, isStartupHydrated, hasWebUserGesture, exitPromptToast]);
+
+  useEffect(() => {
+    if (Capacitor.isNativePlatform()) return;
+
+    const onPopState = (ev: PopStateEvent) => {
+      const state = ev.state;
+      const poppedDepth =
+        state &&
+        typeof state === 'object' &&
+        state.__cmNav === true &&
+        typeof state.__cmDepth === 'number'
+          ? state.__cmDepth
+          : -1;
+
+      // Ignore history.go(-delta) fired programmatically when user closed UI with an X/Back button
+      if (programmaticBackTargetRef.current !== null) {
+        if (poppedDepth === programmaticBackTargetRef.current) {
+          programmaticBackTargetRef.current = null;
+          currentHistoryDepthRef.current = poppedDepth;
+        }
+        return;
+      }
+
+      const prevDepth = currentHistoryDepthRef.current;
+      currentHistoryDepthRef.current = poppedDepth;
+
+      // Only trigger back handling on actual Back navigation (ignore Forward)
+      if (poppedDepth < prevDepth) {
+        executeBackStep({ allowNativeExit: false });
+      }
+    };
+
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, [executeBackStep]);
+
+  const currentMobileHeaderLabel = selectedGameForAnalysis
+    ? isAr
+      ? 'تحليل المباراة'
+      : 'Game Analysis'
+    : isFetchPanelOpen
+    ? isAr
+      ? 'الحساب والجلب'
+      : 'Accounts & Fetch'
+    : (() => {
+        const item = navItems.find((n) => n.id === visualTab);
+        return item ? (isAr ? item.labelAr : item.labelEn) : '';
+      })();
 
   return (
     <div
@@ -2255,18 +2633,19 @@ export default function App() {
           : 'pb-6'
       }`}
     >
-      {/* Top Bar: Mobile-First, NOT fixed/sticky so it never covers content while scrolling */}
-      <header className="w-full shrink-0 border-b border-[var(--cm-border)] bg-[var(--cm-surface-alt)] px-3 sm:px-6 py-2.5">
-        <div className="max-w-[1440px] mx-auto flex flex-wrap items-center justify-between gap-2">
+      {/* Top Bar: Compact Single-Row Header (Mobile-First, NOT fixed/sticky) */}
+      <header className="w-full shrink-0 border-b border-[var(--cm-border)] bg-[var(--cm-surface-alt)] px-3 sm:px-6 py-2">
+        <div className="max-w-[1440px] mx-auto flex items-center justify-between gap-2 min-w-0">
           {/* Hamburger Drawer Button + Brand Wordmark with Queen Crown SVG */}
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 min-w-0 shrink-0">
             <button
               type="button"
               data-testid="nav-drawer-open-btn"
               onClick={() => setIsNavDrawerOpen(true)}
-              aria-label={isAr ? 'فتح قائمة التنقل' : 'Open navigation menu'}
+              aria-label={isAr ? 'القائمة والإعدادات' : 'Menu & Settings'}
+              title={isAr ? 'القائمة والإعدادات' : 'Menu & Settings'}
               aria-expanded={isNavDrawerOpen}
-              className="p-2 rounded-lg border border-[var(--cm-border-strong)] bg-[var(--cm-surface)] hover:bg-[var(--cm-surface-hover)] text-[var(--cm-text)] cm-press"
+              className="p-2 rounded-lg border border-[var(--cm-border-strong)] bg-[var(--cm-surface)] hover:bg-[var(--cm-surface-hover)] text-[var(--cm-text)] cm-press shrink-0"
             >
               <Menu className="w-4 h-4" />
             </button>
@@ -2277,9 +2656,9 @@ export default function App() {
                 e.preventDefault();
                 navigateToTab('overview');
               }}
-              className="flex items-center gap-2 font-bold text-base sm:text-lg tracking-tight text-[var(--cm-text)] cm-press"
+              className="flex items-center gap-2 font-bold text-base sm:text-lg tracking-tight text-[var(--cm-text)] cm-press shrink-0"
             >
-              <ChessMindLogo className="w-7 h-7 shadow-xs" />
+              <ChessMindLogo className="w-6 h-6 sm:w-7 sm:h-7 shadow-xs shrink-0" />
               <span>ChessMind</span>
               <span className="hidden 2xl:inline text-xs font-normal text-[var(--cm-text-muted)]">
                 {isAr
@@ -2301,7 +2680,7 @@ export default function App() {
                 data-testid={`nav-tab-${item.id}`}
                 onClick={() => navigateToTab(item.id)}
                 className={`px-2 py-1.5 rounded-md whitespace-nowrap cm-press ${
-                  visualTab === item.id && !selectedGameForAnalysis
+                  visualTab === item.id && !selectedGameForAnalysis && !isFetchPanelOpen
                     ? 'bg-[var(--accent)] text-[var(--accent-text)] shadow-2xs'
                     : 'hover:bg-[var(--cm-surface)] hover:text-[var(--cm-text)]'
                 }`}
@@ -2311,67 +2690,13 @@ export default function App() {
             ))}
           </nav>
 
-          {/* Compact Header Controls: Collapsible "الحساب والجلب" button + PWA Install + Language + Dark/Light */}
-          <div className="flex flex-wrap items-center gap-1.5">
-            <button
-              type="button"
-              data-testid="toggle-fetch-panel-btn"
-              onClick={() => {
-                startTransition(() => {
-                  setSelectedGameForAnalysis(null);
-                  setIsFetchPanelOpen((prev) => !prev);
-                });
-              }}
-              className={`px-2.5 py-1.5 rounded-lg text-xs font-bold border inline-flex items-center gap-1.5 cm-press ${
-                isFetchPanelOpen
-                  ? 'bg-[var(--accent)] text-[var(--accent-text)] border-[var(--accent)]'
-                  : 'bg-[var(--cm-surface)] text-[var(--cm-text)] border-[var(--cm-border-strong)]'
-              }`}
-            >
-              <UserCheck className="w-3.5 h-3.5" />
-              <span>{isAr ? 'الحساب والجلب' : 'Accounts & Fetch'}</span>
-              {isFetchPanelOpen ? (
-                <ChevronUp className="w-3.5 h-3.5" />
-              ) : (
-                <ChevronDown className="w-3.5 h-3.5" />
-              )}
-            </button>
-
-            <PWAInstallButton language={language} />
-
-            <button
-              type="button"
-              data-testid="lang-toggle-btn"
-              onClick={toggleLanguage}
-              className="px-2.5 py-1.5 rounded-lg text-xs font-bold border border-[var(--cm-border-strong)] bg-[var(--cm-surface)] hover:bg-[var(--cm-surface-hover)] text-[var(--cm-text)] inline-flex items-center gap-1 cm-press"
-              title={isAr ? 'Switch to English' : 'التبديل للعربية'}
-            >
-              <Globe className="w-3.5 h-3.5 text-[var(--cm-accent)]" />
-              <span>{isAr ? 'EN' : 'عربي'}</span>
-            </button>
-
-            <button
-              type="button"
-              data-testid="theme-toggle-btn"
-              onClick={toggleDarkMode}
-              aria-label={
-                darkMode
-                  ? isAr
-                    ? 'التبديل للوضع الفاتح'
-                    : 'Light Mode'
-                  : isAr
-                  ? 'التبديل للوضع الداكن'
-                  : 'Dark Mode'
-              }
-              className="p-1.5 rounded-lg border border-[var(--cm-border-strong)] bg-[var(--cm-surface)] hover:bg-[var(--cm-surface-hover)] text-[var(--cm-text)] cm-press"
-            >
-              {darkMode ? (
-                <Sun className="w-4 h-4 text-[#EFE6D5]" />
-              ) : (
-                <Moon className="w-4 h-4 text-[#141414]" />
-              )}
-            </button>
-          </div>
+          {/* Compact Read-Only Current View Label on Mobile (all controls live in the menu drawer) */}
+          <span
+            data-testid="mobile-header-view-label"
+            className="lg:hidden text-xs font-semibold text-[var(--cm-text-muted)] truncate max-w-[44vw] text-end"
+          >
+            {currentMobileHeaderLabel}
+          </span>
         </div>
       </header>
 
@@ -2554,6 +2879,17 @@ export default function App() {
                     <Upload className="w-3.5 h-3.5" />
                     <span>{isAr ? 'استيراد JSON' : 'Import JSON'}</span>
                   </button>
+
+                  <button
+                    type="button"
+                    data-testid="close-fetch-panel-btn"
+                    onClick={() => setIsFetchPanelOpen(false)}
+                    aria-label={isAr ? 'إغلاق الحساب والجلب' : 'Close Accounts & Fetch'}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold rounded-lg border border-[var(--cm-border-strong)] bg-[var(--cm-surface-alt)] hover:bg-[var(--cm-surface-hover)] text-[var(--cm-text)] cm-press"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                    <span>{isAr ? 'إغلاق' : 'Close'}</span>
+                  </button>
                 </div>
               </div>
 
@@ -2722,7 +3058,7 @@ export default function App() {
                 </div>
               </form>
 
-              {/* Parallel Workers (1..6) & Optional IndexedDB Position Cache Settings */}
+              {/* Parallel Workers (Mobile: 1..4, Desktop: 1..6, default 2) & Optional IndexedDB Position Cache Settings */}
               <div
                 data-testid="parallel-engine-settings"
                 className="flex flex-wrap items-center justify-between gap-3 pt-2.5 border-t border-[var(--cm-border)] text-xs"
@@ -2740,21 +3076,24 @@ export default function App() {
                   <select
                     id="parallel-workers-select"
                     data-testid="worker-count-select"
-                    value={workerCount}
+                    value={workerCounters.configuredWorkers}
                     disabled={isAnalyzing}
                     onChange={(e) => handleWorkerCountChange(Number(e.target.value))}
                     className="px-2.5 py-1 text-xs font-mono font-bold rounded-lg border border-[var(--cm-border-strong)] bg-[var(--cm-surface-alt)] text-[var(--cm-text)] disabled:opacity-60"
                   >
-                    {[1, 2, 3, 4, 5, 6].map((n) => (
+                    {workerLimits.options.map((n) => (
                       <option key={n} value={n}>
-                        {n} {n === defaultWorkerCount ? (isAr ? '(افتراضي)' : '(default)') : ''}
+                        {n} {n === workerLimits.defaultWorkers ? (isAr ? '(افتراضي)' : '(default)') : ''}
                       </option>
                     ))}
                   </select>
-                  <span className="text-[11px] text-[var(--cm-text-muted)] font-mono">
+                  <span
+                    data-testid="settings-active-workers-counter"
+                    className="text-[11px] text-[var(--cm-text-muted)] font-mono"
+                  >
                     {isAr
-                      ? `النشط الآن: ${analysisTelemetry?.activeWorkers ?? 0}/${workerCount}`
-                      : `Active: ${analysisTelemetry?.activeWorkers ?? 0}/${workerCount}`}
+                      ? `النشط الآن: ${workerCounters.activeWorkers}/${workerCounters.configuredWorkers}`
+                      : `Active: ${workerCounters.activeWorkers}/${workerCounters.configuredWorkers}`}
                   </span>
                   <span
                     data-testid="settings-engine-status-pill"
@@ -2888,31 +3227,66 @@ export default function App() {
                 </div>
               </div>
 
-              {/* Fetch Time Controls Selection */}
-              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--cm-border)] text-xs">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="text-[var(--cm-text-muted)]">
-                    {isAr
-                      ? 'أنواع الوقت المطلوب جلبها:'
-                      : 'Time Controls to fetch:'}
-                  </span>
-                  {ALL_TIME_CLASSES.map((sp) => {
-                    const active = fetchSpeeds.includes(sp);
-                    return (
-                      <button
-                        key={sp}
-                        type="button"
-                        onClick={() => toggleFetchSpeed(sp)}
-                        className={`px-2.5 py-1 rounded-md text-xs font-mono font-semibold cm-press ${
-                          active
-                            ? 'bg-[var(--cm-accent)] text-[var(--cm-accent-fg)]'
-                            : 'bg-[var(--cm-surface-alt)] text-[var(--cm-text-muted)]'
-                        }`}
-                      >
-                        {sp.toUpperCase()}
-                      </button>
-                    );
-                  })}
+              {/* Fetch Time Controls & Game Type (Rated / Unrated) Selection */}
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[var(--cm-border)] text-xs">
+                <div className="flex flex-wrap items-center gap-3">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-[var(--cm-text-muted)]">
+                      {isAr
+                        ? 'أنواع الوقت المطلوب جلبها:'
+                        : 'Time Controls to fetch:'}
+                    </span>
+                    {ALL_TIME_CLASSES.map((sp) => {
+                      const active = fetchSpeeds.includes(sp);
+                      return (
+                        <button
+                          key={sp}
+                          type="button"
+                          data-testid={`fetch-speed-${sp}`}
+                          aria-pressed={active}
+                          onClick={() => toggleFetchSpeed(sp)}
+                          className={`px-2.5 py-1 rounded-md text-xs font-mono font-semibold cm-press ${
+                            active
+                              ? 'bg-[var(--cm-accent)] text-[var(--cm-accent-fg)]'
+                              : 'bg-[var(--cm-surface-alt)] text-[var(--cm-text-muted)]'
+                          }`}
+                        >
+                          {sp.toUpperCase()}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-[var(--cm-text-muted)]">
+                      {isAr ? 'نوع المباريات:' : 'Game Type:'}
+                    </span>
+                    {(
+                      [
+                        { id: 'all', labelAr: 'الكل', labelEn: 'All' },
+                        { id: 'rated', labelAr: 'المصنفة فقط', labelEn: 'Rated Only' },
+                        { id: 'unrated', labelAr: 'غير المصنفة فقط', labelEn: 'Unrated Only' },
+                      ] as Array<{ id: RatedFilterMode; labelAr: string; labelEn: string }>
+                    ).map((opt) => {
+                      const active = fetchRatedFilter === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          data-testid={`fetch-rated-${opt.id}`}
+                          aria-pressed={active}
+                          onClick={() => setFetchRatedFilter(opt.id)}
+                          className={`px-2.5 py-1 rounded-md text-xs font-semibold cm-press ${
+                            active
+                              ? 'bg-[var(--accent)] text-[var(--accent-text)] shadow-2xs'
+                              : 'bg-[var(--cm-surface-alt)] text-[var(--cm-text-muted)] hover:text-[var(--cm-text)]'
+                          }`}
+                        >
+                          {isAr ? opt.labelAr : opt.labelEn}
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
 
                 <div className="text-xs text-[var(--cm-text-muted)] tabular-nums">
@@ -2973,7 +3347,7 @@ export default function App() {
               isDismissed: isPerfBannerDismissed,
               completedCount,
               totalToAnalyze,
-              configuredWorkers: workerCount,
+              configuredWorkers: workerCounters.configuredWorkers,
               telemetry: analysisTelemetry,
             });
             if (perfDisplay.mode === 'hidden') return null;
@@ -2989,7 +3363,8 @@ export default function App() {
                 progressText={progressText}
                 telemetry={analysisTelemetry}
                 depth={stockfishDepth}
-                configuredWorkers={workerCount}
+                activeWorkers={workerCounters.activeWorkers}
+                configuredWorkers={workerCounters.configuredWorkers}
                 completedCount={completedCount}
                 totalToAnalyze={totalToAnalyze}
                 onTogglePause={() => {
@@ -3096,11 +3471,11 @@ export default function App() {
                 </span>
               </button>
 
-              {/* Expanded Platform & Time Control Options */}
+              {/* Expanded Platform, Time Control & Game Type (Rated) Options */}
               {isScopeBarExpanded && (
                 <div
                   data-testid="scope-bar-expanded-controls"
-                  className="cm-panel-slide px-3.5 pb-3.5 pt-2.5 border-t border-[var(--cm-border)] flex flex-col md:flex-row md:items-center justify-between gap-3"
+                  className="cm-panel-slide px-3.5 pb-3.5 pt-2.5 border-t border-[var(--cm-border)] flex flex-wrap items-center justify-between gap-3"
                 >
                   {/* Platform Scope Switch */}
                   <div className="flex flex-wrap items-center gap-1.5">
@@ -3187,6 +3562,38 @@ export default function App() {
                       );
                     })}
                   </div>
+
+                  {/* Game Type / Rated Filter Pills */}
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-xs font-bold text-[var(--cm-text-muted)]">
+                      {isAr ? 'نوع المباريات:' : 'Game Type:'}
+                    </span>
+                    {(
+                      [
+                        { id: 'all', labelAr: 'الكل', labelEn: 'All' },
+                        { id: 'rated', labelAr: 'المصنفة فقط', labelEn: 'Rated Only' },
+                        { id: 'unrated', labelAr: 'غير المصنفة فقط', labelEn: 'Unrated Only' },
+                      ] as Array<{ id: RatedFilterMode; labelAr: string; labelEn: string }>
+                    ).map((opt) => {
+                      const active = globalRatedFilter === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          data-testid={`scope-rated-${opt.id}`}
+                          aria-pressed={active}
+                          onClick={() => setGlobalRatedFilter(opt.id)}
+                          className={`px-2.5 py-1 rounded-lg text-xs font-bold cm-press ${
+                            active
+                              ? 'bg-[var(--accent)] text-[var(--accent-text)] shadow-2xs'
+                              : 'bg-[var(--cm-surface-alt)] text-[var(--cm-text-muted)] hover:text-[var(--cm-text)]'
+                          }`}
+                        >
+                          {isAr ? opt.labelAr : opt.labelEn}
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
               )}
             </section>
@@ -3204,8 +3611,12 @@ export default function App() {
           {/* ===================================================================== */}
           {activeTab === 'overview' && (
             <div className="space-y-5">
-              {/* Compact Daily Play Readiness & Session Advisor Card */}
-              <DailyReadinessCard games={filteredGames} language={language} />
+              {/* Pattern-Detection Coach Insight Card (Rated Games Only, Silent by Default) */}
+              <DailyReadinessCard
+                games={filteredGames}
+                language={language}
+                onAction={handleCoachInsightAction}
+              />
 
               {/* Top KPI Cards including Estimated Level, Average Accuracy, and ACPL */}
               <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
@@ -3520,16 +3931,60 @@ export default function App() {
                     </div>
                   </div>
                   <div className="max-w-xl mx-auto space-y-1.5">
-                    <h2 className="text-base font-bold">
-                      {isAr
-                        ? 'أدخل اسم المستخدم على Lichess أو Chess.com واضغط "حلّل مبارياتي" أو ارفع ملف PGN'
-                        : 'Enter your Lichess or Chess.com username and click "Fetch & Analyze", or upload a PGN file'}
-                    </h2>
-                    <p className="text-xs text-[var(--cm-text-muted)] leading-relaxed">
-                      {isAr
-                        ? 'يحلل ChessMind مبارياتك محلياً عبر محرك Stockfish لحساب الدقة ومتوسط فقدان السنتي-بيدق (ACPL) وبناء خطة تدريب شخصية.'
-                        : 'ChessMind analyzes your games 100% locally via Stockfish to compute accuracy, ACPL, and personalized training plans.'}
-                    </p>
+                    {games.length === 0 ? (
+                      <>
+                        <h2 className="text-base font-bold">
+                          {isAr
+                            ? 'أدخل اسم المستخدم على Lichess أو Chess.com واضغط "حلّل مبارياتي" أو ارفع ملف PGN'
+                            : 'Enter your Lichess or Chess.com username and click "Fetch & Analyze", or upload a PGN file'}
+                        </h2>
+                        <p className="text-xs text-[var(--cm-text-muted)] leading-relaxed">
+                          {isAr
+                            ? 'يحلل ChessMind مبارياتك محلياً عبر محرك Stockfish لحساب الدقة ومتوسط فقدان السنتي-بيدق (ACPL) وبناء خطة تدريب شخصية.'
+                            : 'ChessMind analyzes your games 100% locally via Stockfish to compute accuracy, ACPL, and personalized training plans.'}
+                        </p>
+                        <div className="pt-2">
+                          <button
+                            type="button"
+                            data-testid="empty-open-fetch-btn"
+                            onClick={() => setIsFetchPanelOpen(true)}
+                            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[var(--accent)] text-[var(--accent-text)] text-xs font-bold shadow-xs cm-press"
+                          >
+                            <UserCheck className="w-3.5 h-3.5" />
+                            <span>{isAr ? 'فتح الحساب والجلب' : 'Open Accounts & Fetch'}</span>
+                          </button>
+                        </div>
+                      </>
+                    ) : (
+                      <>
+                        <h2 className="text-base font-bold">
+                          {isAr
+                            ? 'لا توجد مباريات تطابق الفلاتر الحالية'
+                            : 'No games match the active filters'}
+                        </h2>
+                        <p className="text-xs text-[var(--cm-text-muted)] leading-relaxed">
+                          {isAr
+                            ? 'جرّب تغيير المنصة أو فئة الوقت أو نوع المباريات (مصنفة / غير مصنفة).'
+                            : 'Try changing the platform, time control, or game type filter (rated / unrated).'}
+                        </p>
+                        <div className="pt-2">
+                          <button
+                            type="button"
+                            data-testid="empty-reset-filters-btn"
+                            onClick={() => {
+                              setGlobalPlatformScope('all');
+                              setGlobalTimeClasses(ALL_TIME_CLASSES);
+                              setGlobalRatedFilter('all');
+                              setSelectedColor('all');
+                            }}
+                            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[var(--accent)] text-[var(--accent-text)] text-xs font-bold shadow-xs cm-press"
+                          >
+                            <RefreshCw className="w-3.5 h-3.5" />
+                            <span>{isAr ? 'إعادة ضبط الفلاتر' : 'Reset Filters'}</span>
+                          </button>
+                        </div>
+                      </>
+                    )}
                   </div>
                 </div>
               ) : (
@@ -3601,6 +4056,24 @@ export default function App() {
                                 <span className="font-bold">
                                   {formatTimeClassLabel(g.timeClass || g.speed, language)}
                                 </span>{' '}
+                                {typeof g.rated === 'boolean' && (
+                                  <span
+                                    data-testid={`game-row-rated-${g.gameId}`}
+                                    className={`inline-block px-1.5 py-0.5 rounded text-[10px] font-semibold mr-1 ml-1 border ${
+                                      g.rated
+                                        ? 'bg-[var(--sem-good-bg)] text-[var(--sem-good-text)] border-[var(--sem-good-border)]/40'
+                                        : 'bg-[var(--cm-surface-alt)] text-[var(--cm-text-muted)] border-[var(--cm-border)]'
+                                    }`}
+                                  >
+                                    {g.rated
+                                      ? isAr
+                                        ? 'مصنفة'
+                                        : 'Rated'
+                                      : isAr
+                                      ? 'غير مصنفة'
+                                      : 'Unrated'}
+                                  </span>
+                                )}
                                 <span className="text-[var(--cm-text-muted)]" dir="ltr">
                                   ({dateStr})
                                 </span>
@@ -3717,6 +4190,7 @@ export default function App() {
               language={language}
               isBatchAnalyzing={isAnalyzing}
               games={games}
+              onRegisterBackHandler={registerOpeningsBackHandler}
             />
           )}
 
@@ -3733,6 +4207,9 @@ export default function App() {
               }
               onOpenGameAtPly={handleOpenGameAtPly}
               onOpenFetchPanel={() => setIsFetchPanelOpen(true)}
+              initialSearchQuery={openingsFilterRequest?.query}
+              initialColorFilter={openingsFilterRequest?.color}
+              filterRequestNonce={openingsFilterRequest?.nonce}
             />
           )}
 
@@ -3903,7 +4380,10 @@ export default function App() {
             >
               {navItems.map((item) => {
                 const Icon = item.icon;
-                const active = visualTab === item.id && !selectedGameForAnalysis;
+                const active =
+                  visualTab === item.id &&
+                  !selectedGameForAnalysis &&
+                  !isFetchPanelOpen;
                 return (
                   <button
                     key={item.id}
@@ -3924,25 +4404,78 @@ export default function App() {
                   </button>
                 );
               })}
+            </nav>
 
-              <div className="pt-3 mt-3 border-t border-[var(--cm-border)]">
+            {/* Consolidated Account & Fetch + Language + Theme Controls */}
+            <div className="border-t border-[var(--cm-border)] p-3 space-y-2 bg-[var(--cm-surface-alt)]/60 shrink-0">
+              <button
+                type="button"
+                data-testid="drawer-open-fetch-btn"
+                aria-pressed={isFetchPanelOpen}
+                onClick={() => {
+                  setIsNavDrawerOpen(false);
+                  startTransition(() => {
+                    setSelectedGameForAnalysis(null);
+                    setIsFetchPanelOpen(true);
+                  });
+                }}
+                className={`w-full flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl text-sm font-bold border cm-press ${
+                  isFetchPanelOpen
+                    ? 'bg-[var(--accent)] text-[var(--accent-text)] border-[var(--accent)] shadow-xs'
+                    : 'bg-[var(--cm-surface)] text-[var(--cm-text)] border-[var(--cm-border-strong)] hover:bg-[var(--cm-surface-hover)]'
+                }`}
+              >
+                <UserCheck className="w-4 h-4 shrink-0" />
+                <span>{isAr ? 'الحساب والجلب' : 'Accounts & Fetch'}</span>
+              </button>
+
+              <div className="grid grid-cols-2 gap-2">
                 <button
                   type="button"
-                  data-testid="drawer-open-fetch-btn"
-                  onClick={() => {
-                    setIsNavDrawerOpen(false);
-                    startTransition(() => {
-                      setSelectedGameForAnalysis(null);
-                      setIsFetchPanelOpen(true);
-                    });
-                  }}
-                  className="w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-semibold text-start text-[var(--cm-text-muted)] hover:bg-[var(--cm-surface-alt)] hover:text-[var(--cm-text)] cm-press"
+                  data-testid="lang-toggle-btn"
+                  onClick={toggleLanguage}
+                  className="w-full px-2.5 py-2 rounded-xl text-xs font-bold border border-[var(--cm-border-strong)] bg-[var(--cm-surface)] hover:bg-[var(--cm-surface-hover)] text-[var(--cm-text)] inline-flex items-center justify-center gap-1.5 cm-press"
+                  title={isAr ? 'Switch to English' : 'التبديل للعربية'}
                 >
-                  <UserCheck className="w-4 h-4 shrink-0" />
-                  <span>{isAr ? 'الحساب والجلب والإعدادات' : 'Accounts & Settings'}</span>
+                  <Globe className="w-3.5 h-3.5 text-[var(--cm-accent)] shrink-0" />
+                  <span className="truncate">
+                    {isAr ? 'English (EN)' : 'العربية (AR)'}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  data-testid="theme-toggle-btn"
+                  onClick={toggleDarkMode}
+                  aria-label={
+                    darkMode
+                      ? isAr
+                        ? 'التبديل للوضع الفاتح'
+                        : 'Light Mode'
+                      : isAr
+                      ? 'التبديل للوضع الداكن'
+                      : 'Dark Mode'
+                  }
+                  className="w-full px-2.5 py-2 rounded-xl text-xs font-bold border border-[var(--cm-border-strong)] bg-[var(--cm-surface)] hover:bg-[var(--cm-surface-hover)] text-[var(--cm-text)] inline-flex items-center justify-center gap-1.5 cm-press"
+                >
+                  {darkMode ? (
+                    <>
+                      <Sun className="w-3.5 h-3.5 text-[#EFE6D5] shrink-0" />
+                      <span className="truncate">
+                        {isAr ? 'الوضع الفاتح' : 'Light Mode'}
+                      </span>
+                    </>
+                  ) : (
+                    <>
+                      <Moon className="w-3.5 h-3.5 text-[#141414] shrink-0" />
+                      <span className="truncate">
+                        {isAr ? 'الوضع الداكن' : 'Dark Mode'}
+                      </span>
+                    </>
+                  )}
                 </button>
               </div>
-            </nav>
+            </div>
           </aside>
         </div>
       )}
@@ -3971,6 +4504,18 @@ export default function App() {
           >
             <X className="w-3.5 h-3.5" />
           </button>
+        </div>
+      )}
+
+      {/* Double-Press Back to Exit Toast */}
+      {exitPromptToast && (
+        <div
+          role="status"
+          aria-live="polite"
+          data-testid="exit-back-toast"
+          className="fixed bottom-5 left-1/2 -translate-x-1/2 z-50 rounded-full border border-[var(--cm-border-strong)] bg-[var(--cm-accent)] text-[var(--cm-accent-fg)] shadow-xl px-4 py-2 text-xs font-bold whitespace-nowrap cm-panel-slide"
+        >
+          {isAr ? 'اضغط مرة أخرى للخروج' : 'Press back again to exit'}
         </div>
       )}
 

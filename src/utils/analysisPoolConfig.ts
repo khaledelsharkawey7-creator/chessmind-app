@@ -37,26 +37,149 @@ export interface AnalysisPerformanceSnapshot {
   workers: WorkerLiveTelemetry[];
 }
 
-/**
- * Default parallel worker count per spec:
- * `min(4, hardwareConcurrency - 2)`, clamped to at least 1 so 2-core devices stay safe.
- */
-export function getDefaultWorkerCount(hardwareConcurrency?: number): number {
-  const cores =
-    typeof hardwareConcurrency === 'number' &&
-    Number.isFinite(hardwareConcurrency) &&
-    hardwareConcurrency > 0
-      ? Math.floor(hardwareConcurrency)
-      : 4;
-  return Math.max(1, Math.min(4, cores - 2));
+export interface WorkerLimitsConfig {
+  isMobile: boolean;
+  minWorkers: 1;
+  defaultWorkers: 2;
+  maxWorkers: 4 | 6;
+  options: number[];
+}
+
+export interface WorkerCounterState {
+  activeWorkers: number;
+  configuredWorkers: number;
+}
+
+export interface DetectMobileEnv {
+  isNativeMobile?: boolean;
+  userAgent?: string;
+  maxTouchPoints?: number;
+  coarsePointer?: boolean;
+  innerWidth?: number;
 }
 
 /**
- * Clamp user-selected worker count into the allowed range [1..6].
+ * Detects whether the current runtime is a mobile device (phone/tablet/Capacitor)
+ * versus a desktop/laptop. Defaults safely to `false` in Node/SSR environments.
  */
-export function clampWorkerCount(value: number): number {
+export function detectIsMobileDevice(env?: DetectMobileEnv): boolean {
+  if (env?.isNativeMobile === true) {
+    return true;
+  }
+
+  const ua =
+    env?.userAgent !== undefined
+      ? env.userAgent
+      : typeof navigator !== 'undefined'
+      ? navigator.userAgent || ''
+      : '';
+
+  if (
+    /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini|Mobile/i.test(
+      ua
+    )
+  ) {
+    return true;
+  }
+
+  const maxTouchPoints =
+    env?.maxTouchPoints !== undefined
+      ? env.maxTouchPoints
+      : typeof navigator !== 'undefined'
+      ? navigator.maxTouchPoints || 0
+      : 0;
+
+  // iPadOS 13+ reports Macintosh in UA while exposing multi-touch points
+  if (/Macintosh/i.test(ua) && maxTouchPoints > 1) {
+    return true;
+  }
+
+  const coarsePointer =
+    env?.coarsePointer !== undefined
+      ? env.coarsePointer
+      : typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(pointer: coarse)').matches
+      : false;
+
+  const innerWidth =
+    env?.innerWidth !== undefined
+      ? env.innerWidth
+      : typeof window !== 'undefined' && typeof window.innerWidth === 'number'
+      ? window.innerWidth
+      : Number.POSITIVE_INFINITY;
+
+  if (coarsePointer && innerWidth <= 1024) {
+    return true;
+  }
+
+  return false;
+}
+
+/**
+ * Device-aware Parallel Workers limits:
+ * - Mobile: default 2, range 1..4
+ * - Desktop / Laptop: default 2, range 1..6
+ */
+export function getWorkerLimits(isMobile: boolean): WorkerLimitsConfig {
+  if (isMobile) {
+    return {
+      isMobile: true,
+      minWorkers: 1,
+      defaultWorkers: 2,
+      maxWorkers: 4,
+      options: [1, 2, 3, 4],
+    };
+  }
+  return {
+    isMobile: false,
+    minWorkers: 1,
+    defaultWorkers: 2,
+    maxWorkers: 6,
+    options: [1, 2, 3, 4, 5, 6],
+  };
+}
+
+/**
+ * Default parallel worker count: 2 across both Mobile and Desktop devices.
+ */
+export function getDefaultWorkerCount(_hardwareConcurrency?: number): number {
+  return 2;
+}
+
+/**
+ * Clamp user-selected worker count into the allowed range [1..maxWorkers] (maxWorkers capped to 6).
+ */
+export function clampWorkerCount(value: number, maxWorkers: number = 6): number {
   if (!Number.isFinite(value)) return 1;
-  return Math.max(1, Math.min(6, Math.round(value)));
+  const safeMax = Number.isFinite(maxWorkers)
+    ? Math.max(1, Math.min(6, Math.round(maxWorkers)))
+    : 6;
+  return Math.max(1, Math.min(safeMax, Math.round(value)));
+}
+
+/**
+ * Single source of truth for both Settings and Parallel Analysis Performance card counters.
+ */
+export function resolveWorkerCounters(params: {
+  configuredWorkers: number;
+  maxWorkers: number;
+  isAnalyzing: boolean;
+  telemetry: AnalysisPerformanceSnapshot | null;
+}): WorkerCounterState {
+  const safeConfigured = clampWorkerCount(
+    params.configuredWorkers,
+    params.maxWorkers
+  );
+  const rawActive = params.isAnalyzing
+    ? params.telemetry?.activeWorkers ?? 0
+    : 0;
+  const activeWorkers = Number.isFinite(rawActive)
+    ? Math.max(0, Math.min(safeConfigured, Math.round(rawActive)))
+    : 0;
+  return {
+    activeWorkers,
+    configuredWorkers: safeConfigured,
+  };
 }
 
 /**
@@ -246,9 +369,10 @@ export function resolvePerformancePanelDisplay(params: {
   const analyzed = params.telemetry?.analyzedCount ?? params.completedCount;
   const total = params.telemetry?.totalCount ?? params.totalToAnalyze;
   const pct = total > 0 ? Math.min(100, Math.round((analyzed / total) * 100)) : 0;
-  const activeWorkers = params.telemetry?.activeWorkers ?? 0;
-  const configuredWorkers =
-    params.telemetry?.configuredWorkers ?? params.configuredWorkers;
+  const configuredWorkers = params.configuredWorkers;
+  const activeWorkers = params.isAnalyzing
+    ? Math.max(0, Math.min(configuredWorkers, params.telemetry?.activeWorkers ?? 0))
+    : 0;
 
   let mode: PerformancePanelMode = 'hidden';
   if (params.isFetchPanelOpen) {

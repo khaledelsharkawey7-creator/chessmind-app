@@ -21,6 +21,7 @@ interface AppUpdaterPluginContract {
   downloadAndInstall(options: {
     url: string;
     fileName: string;
+    expectedSize?: number;
   }): Promise<DownloadAndInstallResult>;
   addListener(
     eventName: 'downloadProgress',
@@ -30,9 +31,11 @@ interface AppUpdaterPluginContract {
 
 export interface AvailableAppUpdate {
   versionName: string;
+  versionCode?: number;
   tagName: string;
   downloadUrl: string;
   fileName: string;
+  expectedSize?: number;
 }
 
 const GITHUB_LATEST_RELEASE_URL =
@@ -66,6 +69,50 @@ export function compareVersions(candidate: string, current: string): number {
   return 0;
 }
 
+export function extractReleaseVersionCode(body?: string | null): number | null {
+  if (!body || typeof body !== 'string') return null;
+  const match = body.match(/versionCode\s*[:=]?\s*(\d+)/i);
+  if (!match) return null;
+  const parsed = Number.parseInt(match[1], 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+}
+
+export function isEligibleAppUpdate(params: {
+  installedVersionName: string;
+  installedVersionCode: number;
+  releaseVersionName: string;
+  releaseVersionCode?: number | null;
+}): boolean {
+  const {
+    installedVersionName,
+    installedVersionCode,
+    releaseVersionName,
+    releaseVersionCode,
+  } = params;
+  if (!releaseVersionName.trim()) {
+    return false;
+  }
+
+  // Android strictly rejects installing an APK with a lower versionCode (INSTALL_FAILED_VERSION_DOWNGRADE).
+  if (
+    typeof releaseVersionCode === 'number' &&
+    Number.isFinite(releaseVersionCode) &&
+    releaseVersionCode > 0 &&
+    Number.isFinite(installedVersionCode) &&
+    installedVersionCode > 0
+  ) {
+    if (releaseVersionCode < installedVersionCode) {
+      return false;
+    }
+    if (releaseVersionCode > installedVersionCode) {
+      return compareVersions(releaseVersionName, installedVersionName) >= 0;
+    }
+    return false;
+  }
+
+  return compareVersions(releaseVersionName, installedVersionName) > 0;
+}
+
 export async function checkForAppUpdate(): Promise<AvailableAppUpdate | null> {
   if (!Capacitor.isNativePlatform() || Capacitor.getPlatform() !== 'android') {
     return null;
@@ -90,10 +137,12 @@ export async function checkForAppUpdate(): Promise<AvailableAppUpdate | null> {
 
     const release = (await response.json()) as {
       tag_name?: string;
+      body?: string;
       draft?: boolean;
       prerelease?: boolean;
       assets?: Array<{
         name?: string;
+        size?: number;
         browser_download_url?: string;
       }>;
     };
@@ -103,7 +152,16 @@ export async function checkForAppUpdate(): Promise<AvailableAppUpdate | null> {
     }
 
     const latestVersion = release.tag_name.trim().replace(/^[vV]/, '');
-    if (!latestVersion || compareVersions(latestVersion, installed.versionName) <= 0) {
+    const releaseVersionCode = extractReleaseVersionCode(release.body);
+
+    if (
+      !isEligibleAppUpdate({
+        installedVersionName: installed.versionName,
+        installedVersionCode: installed.versionCode,
+        releaseVersionName: latestVersion,
+        releaseVersionCode,
+      })
+    ) {
       return null;
     }
 
@@ -119,11 +177,18 @@ export async function checkForAppUpdate(): Promise<AvailableAppUpdate | null> {
       return null;
     }
 
+    const expectedSize =
+      typeof apkAsset.size === 'number' && Number.isFinite(apkAsset.size) && apkAsset.size > 0
+        ? apkAsset.size
+        : undefined;
+
     return {
       versionName: latestVersion,
+      versionCode: releaseVersionCode ?? undefined,
       tagName: release.tag_name.trim(),
       downloadUrl: apkAsset.browser_download_url,
       fileName: apkAsset.name,
+      expectedSize,
     };
   } catch {
     return null;
@@ -145,6 +210,7 @@ export async function downloadAndInstallUpdate(
     return await AppUpdater.downloadAndInstall({
       url: update.downloadUrl,
       fileName: update.fileName,
+      ...(update.expectedSize ? { expectedSize: update.expectedSize } : {}),
     });
   } finally {
     await listener.remove();

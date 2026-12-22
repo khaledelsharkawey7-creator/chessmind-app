@@ -146,6 +146,39 @@ test('formatScopeFilterSummary formats Arabic and English compact scope labels',
     }),
     'Chess.com (19) • Rapid, Blitz'
   );
+
+  assert.equal(
+    formatScopeFilterSummary({
+      platformScope: 'all',
+      timeClasses: ['rapid'],
+      ratedFilter: 'all',
+      filteredCount: 12,
+      language: 'ar',
+    }),
+    'الكل (12) • سريع'
+  );
+
+  assert.equal(
+    formatScopeFilterSummary({
+      platformScope: 'lichess',
+      timeClasses: ['rapid'],
+      ratedFilter: 'rated',
+      filteredCount: 8,
+      language: 'ar',
+    }),
+    'Lichess (8) • سريع • المصنفة فقط'
+  );
+
+  assert.equal(
+    formatScopeFilterSummary({
+      platformScope: 'chess.com',
+      timeClasses: ['rapid', 'blitz', 'bullet', 'classical'],
+      ratedFilter: 'unrated',
+      filteredCount: 3,
+      language: 'en',
+    }),
+    'Chess.com (3) • All Times • Unrated Only'
+  );
 });
 
 test('filterOpeningFamilies searches family name, variation name, and ECO code', () => {
