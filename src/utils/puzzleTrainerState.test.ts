@@ -3,19 +3,29 @@ import test from 'node:test';
 import { Chess } from 'chess.js';
 import { TrainingPuzzle } from '../types/chess';
 import {
+  applyPinnedPuzzlePosition,
   classifyAlternativePuzzleMove,
   computeTerminalPuzzleEval,
+  countActivePendingPuzzles,
   evaluateUserPuzzleMove,
   executePendingComputerReply,
   formatPuzzleBeforeEvalWhitePerspective,
   formatWinDiffPercentLabel,
+  getPuzzleEffectiveSolvedAt,
+  getSolvedPuzzlesList,
   getWhitePerspectiveEvalFromPuzzleCpBefore,
   isFinalUserPuzzleStep,
   isPendingReplyValidForState,
+  isPuzzleMarkedSolved,
   normalizeFenKey,
   resolveDisplayedNormalPuzzleEval,
   shouldAcceptPuzzleEvalResult,
+  sortPuzzlesForActiveQueue,
 } from './puzzleTrainerState';
+import {
+  returnPuzzleToActiveTraining,
+  updatePuzzleSpacedRepetition,
+} from './mistakeClassifier';
 
 function makePuzzle(overrides: Partial<TrainingPuzzle> = {}): TrainingPuzzle {
   // Opening position with a clean 5-ply tactical/sample line:
@@ -675,4 +685,153 @@ test('classifyAlternativePuzzleMove rejects weak alternatives, missed forced mat
   });
   assert.equal(stalemateBlunder.verdict, 'wrong');
   assert.ok(stalemateBlunder.winLossPct > 4);
+});
+
+test('solving puzzle #1 pins it in place without jumping, defers it to the end on reload/unpin, and brings it back when due', () => {
+  const baseNow = 1_700_000_000_000;
+  const DAY_MS = 24 * 60 * 60 * 1000;
+  const p1 = makePuzzle({ id: 'p1_first' });
+  const p2 = makePuzzle({ id: 'p2_second' });
+  const p3 = makePuzzle({ id: 'p3_third' });
+
+  // Solved after a wrong try -> still counts as solved (lastSolvedAt set, deferred 1 day)
+  const solvedP1 = updatePuzzleSpacedRepetition(p1, false, 6000, {
+    outcome: 'solved',
+    nowMs: baseNow,
+  });
+  assert.equal(solvedP1.lastSolvedAt, baseNow);
+  assert.equal(solvedP1.solveCount, 1);
+  assert.equal(solvedP1.intervalDays, 1);
+  assert.equal(solvedP1.nextReviewAt, baseNow + DAY_MS);
+  assert.equal(isPuzzleMarkedSolved(solvedP1), true);
+
+  // Immediately upon reload / unpin: p1 is deferred to the end and p2 becomes #1
+  const reloadedQueue = sortPuzzlesForActiveQueue([solvedP1, p2, p3], baseNow + 1000);
+  assert.deepEqual(
+    reloadedQueue.map((p) => p.id),
+    ['p2_second', 'p3_third', 'p1_first']
+  );
+
+  // While pinned at index 0 right after solving: screen stays on p1 without jumping
+  const pinnedQueue = applyPinnedPuzzlePosition(reloadedQueue, 'p1_first', 0);
+  assert.deepEqual(
+    pinnedQueue.map((p) => p.id),
+    ['p1_first', 'p2_second', 'p3_third']
+  );
+
+  // Also works for clean first-try solves
+  const cleanSolvedP2 = updatePuzzleSpacedRepetition(p2, true, 3000, {
+    outcome: 'solved',
+    nowMs: baseNow + 5000,
+  });
+  assert.equal(cleanSolvedP2.solveCount, 1);
+  assert.equal(cleanSolvedP2.successes, 1);
+  const afterTwoSolved = sortPuzzlesForActiveQueue(
+    [solvedP1, cleanSolvedP2, p3],
+    baseNow + 6000
+  );
+  assert.deepEqual(
+    afterTwoSolved.map((p) => p.id),
+    ['p3_third', 'p1_first', 'p2_second']
+  );
+
+  // Once SRS review date arrives (>= +1 day), p1 automatically returns to the due front tier
+  const afterOneDay = sortPuzzlesForActiveQueue([solvedP1, p2, p3], baseNow + DAY_MS + 1);
+  assert.deepEqual(
+    afterOneDay.map((p) => p.id),
+    ['p1_first', 'p2_second', 'p3_third']
+  );
+});
+
+test('Show Solution (outcome=revealed) does not mark puzzle solved, does not defer it, and keeps it out of Solved list', () => {
+  const baseNow = 1_700_000_000_000;
+  const p1 = makePuzzle({ id: 'p1_revealed' });
+  const p2 = makePuzzle({ id: 'p2_next' });
+
+  const revealedP1 = updatePuzzleSpacedRepetition(p1, false, 4500, {
+    outcome: 'revealed',
+    nowMs: baseNow,
+  });
+
+  assert.equal(revealedP1.lastSolvedAt ?? null, null);
+  assert.equal(revealedP1.solveCount ?? 0, 0);
+  assert.equal(revealedP1.lastRevealedAt, baseNow);
+  assert.equal(revealedP1.intervalDays, 0);
+  assert.equal(revealedP1.nextReviewAt, baseNow);
+  assert.equal(isPuzzleMarkedSolved(revealedP1), false);
+
+  const activeQueue = sortPuzzlesForActiveQueue([revealedP1, p2], baseNow + 1000);
+  assert.deepEqual(
+    activeQueue.map((p) => p.id),
+    ['p1_revealed', 'p2_next']
+  );
+  assert.deepEqual(getSolvedPuzzlesList([revealedP1, p2]), []);
+  assert.equal(countActivePendingPuzzles([revealedP1, p2], baseNow + 1000), 2);
+});
+
+test('Solved list orders newest first and Return to Training moves puzzle back to front while preserving stats', () => {
+  const baseNow = 1_700_000_000_000;
+  const p1 = updatePuzzleSpacedRepetition(makePuzzle({ id: 'p1_old' }), true, 2000, {
+    outcome: 'solved',
+    nowMs: baseNow + 1000,
+  });
+  const p2 = updatePuzzleSpacedRepetition(makePuzzle({ id: 'p2_new' }), true, 2500, {
+    outcome: 'solved',
+    nowMs: baseNow + 5000,
+  });
+  const p3 = makePuzzle({ id: 'p3_unsolved' });
+
+  const solvedList = getSolvedPuzzlesList([p1, p2, p3]);
+  assert.deepEqual(
+    solvedList.map((p) => p.id),
+    ['p2_new', 'p1_old']
+  );
+  assert.equal(countActivePendingPuzzles([p1, p2, p3], baseNow + 6000), 1);
+
+  // Return p1 to active training right now
+  const requeuedP1 = returnPuzzleToActiveTraining(p1, baseNow + 10_000);
+  assert.equal(isPuzzleMarkedSolved(requeuedP1), false);
+  assert.equal(requeuedP1.attempts, 1);
+  assert.equal(requeuedP1.successes, 1);
+  assert.equal(requeuedP1.nextReviewAt, 0);
+
+  // Removed from Solved list
+  assert.deepEqual(
+    getSolvedPuzzlesList([requeuedP1, p2, p3]).map((p) => p.id),
+    ['p2_new']
+  );
+  // Placed at the very front (Tier 0) of active training ahead of unsolved p3 and deferred p2
+  assert.deepEqual(
+    sortPuzzlesForActiveQueue([requeuedP1, p2, p3], baseNow + 11_000).map((p) => p.id),
+    ['p1_old', 'p3_unsolved', 'p2_new']
+  );
+  assert.equal(countActivePendingPuzzles([requeuedP1, p2, p3], baseNow + 11_000), 2);
+});
+
+test('legacy solved puzzles without lastSolvedAt/solveCount are still detected and deferred cleanly', () => {
+  const baseNow = 1_700_000_000_000;
+  const DAY_MS = 24 * 60 * 60 * 1000;
+  const legacySolved = makePuzzle({
+    id: 'legacy_solved',
+    successes: 1,
+    attempts: 1,
+    lastAttemptAt: baseNow,
+    intervalDays: 3,
+    nextReviewAt: baseNow + 3 * DAY_MS,
+  });
+  delete legacySolved.lastSolvedAt;
+  delete legacySolved.solveCount;
+
+  const fresh = makePuzzle({ id: 'fresh_unsolved' });
+
+  assert.equal(getPuzzleEffectiveSolvedAt(legacySolved), baseNow);
+  assert.equal(isPuzzleMarkedSolved(legacySolved), true);
+  assert.deepEqual(
+    sortPuzzlesForActiveQueue([legacySolved, fresh], baseNow + 1000).map((p) => p.id),
+    ['fresh_unsolved', 'legacy_solved']
+  );
+  assert.deepEqual(
+    getSolvedPuzzlesList([legacySolved, fresh]).map((p) => p.id),
+    ['legacy_solved']
+  );
 });

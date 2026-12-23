@@ -119,6 +119,8 @@ import {
   buildPersonalTrainingPlan,
   extractRegretMoments,
   generatePuzzlesFromGames,
+  PuzzleAttemptOutcome,
+  returnPuzzleToActiveTraining,
   updatePuzzleSpacedRepetition,
 } from './utils/mistakeClassifier';
 import { computeComprehensiveAnalytics } from './utils/analyticsEngine';
@@ -2314,15 +2316,31 @@ export default function App() {
   const handlePuzzleAttemptCompleted = async (
     puzzle: TrainingPuzzle,
     solvedOnFirstTry: boolean,
-    timeSpentMs: number
+    timeSpentMs: number,
+    outcome: PuzzleAttemptOutcome = 'solved'
   ) => {
     const updated = updatePuzzleSpacedRepetition(
       puzzle,
       solvedOnFirstTry,
-      timeSpentMs
+      timeSpentMs,
+      { outcome }
     );
+    const nextList = puzzlesRef.current.map((p) =>
+      p.id === updated.id ? updated : p
+    );
+    puzzlesRef.current = nextList;
+    setPuzzles(nextList);
     await saveSinglePuzzleToDb(updated);
-    setPuzzles((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+  };
+
+  const handleReturnPuzzleToTraining = async (puzzle: TrainingPuzzle) => {
+    const updated = returnPuzzleToActiveTraining(puzzle);
+    const nextList = puzzlesRef.current.map((p) =>
+      p.id === updated.id ? updated : p
+    );
+    puzzlesRef.current = nextList;
+    setPuzzles(nextList);
+    await saveSinglePuzzleToDb(updated);
   };
 
   const handleExportBackupJson = async () => {
@@ -4345,6 +4363,7 @@ export default function App() {
               isBatchAnalyzing={isAnalyzing}
               onExitWarmup={() => setWarmupMode(false)}
               onAttemptCompleted={handlePuzzleAttemptCompleted}
+              onReturnPuzzleToTraining={handleReturnPuzzleToTraining}
               onOpenGameAtPly={handleOpenGameAtPly}
             />
           )}

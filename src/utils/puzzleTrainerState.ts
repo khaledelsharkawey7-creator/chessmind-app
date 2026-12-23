@@ -548,3 +548,175 @@ export function classifyAlternativePuzzleMove(params: {
     allowedForcedMate: false,
   };
 }
+
+/**
+ * Resolves the effective timestamp when the user last genuinely solved this puzzle.
+ * Supports legacy IndexedDB records saved before `lastSolvedAt`/`solveCount` existed.
+ */
+export function getPuzzleEffectiveSolvedAt(
+  puzzle: TrainingPuzzle
+): number | null {
+  if (
+    typeof puzzle.lastSolvedAt === 'number' &&
+    Number.isFinite(puzzle.lastSolvedAt) &&
+    puzzle.lastSolvedAt > 0
+  ) {
+    return puzzle.lastSolvedAt;
+  }
+  if (
+    puzzle.lastSolvedAt === undefined &&
+    puzzle.solveCount === undefined &&
+    puzzle.successes > 0
+  ) {
+    return typeof puzzle.lastAttemptAt === 'number' && puzzle.lastAttemptAt > 0
+      ? puzzle.lastAttemptAt
+      : 1;
+  }
+  return null;
+}
+
+/**
+ * Returns true if the puzzle is currently considered solved (not explicitly returned to
+ * training and not overwritten by a later "Show Solution" reveal).
+ */
+export function isPuzzleMarkedSolved(puzzle: TrainingPuzzle): boolean {
+  const solvedAt = getPuzzleEffectiveSolvedAt(puzzle);
+  const hasSolve = solvedAt !== null || (puzzle.solveCount ?? 0) > 0;
+  if (!hasSolve) {
+    return false;
+  }
+  if (
+    typeof puzzle.requeuedAt === 'number' &&
+    puzzle.requeuedAt > 0 &&
+    (solvedAt === null || puzzle.requeuedAt >= solvedAt)
+  ) {
+    return false;
+  }
+  if (
+    typeof puzzle.lastRevealedAt === 'number' &&
+    solvedAt !== null &&
+    puzzle.lastRevealedAt > solvedAt &&
+    puzzle.nextReviewAt <= puzzle.lastRevealedAt
+  ) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Returns true when a solved puzzle is still waiting for its future SRS review date.
+ */
+export function isPuzzleDeferredAfterSolve(
+  puzzle: TrainingPuzzle,
+  nowMs: number = Date.now()
+): boolean {
+  return isPuzzleMarkedSolved(puzzle) && puzzle.nextReviewAt > nowMs;
+}
+
+/**
+ * Stable 4-tier queue ordering for the Active Training tab:
+ * - Tier 0: Manually returned to training (`requeuedAt`), newest requeued first.
+ * - Tier 1: Previously solved & now DUE for SRS review (`nextReviewAt <= nowMs`), earliest due first.
+ * - Tier 2: Unsolved / revealed puzzles (preserving original relative order).
+ * - Tier 3: Recently solved & scheduled for future review (deferred to the very end).
+ */
+export function sortPuzzlesForActiveQueue(
+  puzzles: TrainingPuzzle[],
+  nowMs: number = Date.now()
+): TrainingPuzzle[] {
+  const getTier = (p: TrainingPuzzle): number => {
+    const solved = isPuzzleMarkedSolved(p);
+    if (
+      !solved &&
+      typeof p.requeuedAt === 'number' &&
+      p.requeuedAt > 0
+    ) {
+      return 0;
+    }
+    if (solved && p.nextReviewAt <= nowMs) {
+      return 1;
+    }
+    if (!solved) {
+      return 2;
+    }
+    return 3;
+  };
+
+  return puzzles
+    .map((puzzle, idx) => ({ puzzle, idx, tier: getTier(puzzle) }))
+    .sort((a, b) => {
+      if (a.tier !== b.tier) return a.tier - b.tier;
+      if (a.tier === 0) {
+        return (b.puzzle.requeuedAt || 0) - (a.puzzle.requeuedAt || 0) || a.idx - b.idx;
+      }
+      if (a.tier === 1) {
+        return (a.puzzle.nextReviewAt || 0) - (b.puzzle.nextReviewAt || 0) || a.idx - b.idx;
+      }
+      if (a.tier === 3) {
+        return (
+          (a.puzzle.nextReviewAt || 0) - (b.puzzle.nextReviewAt || 0) ||
+          (getPuzzleEffectiveSolvedAt(a.puzzle) || 0) -
+            (getPuzzleEffectiveSolvedAt(b.puzzle) || 0) ||
+          a.idx - b.idx
+        );
+      }
+      return a.idx - b.idx;
+    })
+    .map((entry) => entry.puzzle);
+}
+
+/**
+ * Returns solved puzzles ordered from most recently solved to oldest.
+ */
+export function getSolvedPuzzlesList(
+  puzzles: TrainingPuzzle[]
+): TrainingPuzzle[] {
+  return puzzles
+    .filter((p) => isPuzzleMarkedSolved(p))
+    .slice()
+    .sort((a, b) => {
+      const aSolved = getPuzzleEffectiveSolvedAt(a) ?? 0;
+      const bSolved = getPuzzleEffectiveSolvedAt(b) ?? 0;
+      if (bSolved !== aSolved) return bSolved - aSolved;
+      return (b.lastAttemptAt ?? 0) - (a.lastAttemptAt ?? 0);
+    });
+}
+
+/**
+ * Counts puzzles currently pending in the active queue (excluding deferred recently-solved ones).
+ */
+export function countActivePendingPuzzles(
+  puzzles: TrainingPuzzle[],
+  nowMs: number = Date.now()
+): number {
+  return puzzles.filter((p) => !isPuzzleDeferredAfterSolve(p, nowMs)).length;
+}
+
+/**
+ * Keeps the just-solved puzzle pinned at its current slot until the user navigates away,
+ * avoiding an abrupt screen jump immediately upon solving.
+ */
+export function applyPinnedPuzzlePosition(
+  sortedPuzzles: TrainingPuzzle[],
+  pinnedPuzzleId: string | null,
+  pinnedIndex: number
+): TrainingPuzzle[] {
+  if (!pinnedPuzzleId || sortedPuzzles.length <= 1) {
+    return sortedPuzzles;
+  }
+  const existingIdx = sortedPuzzles.findIndex((p) => p.id === pinnedPuzzleId);
+  if (existingIdx < 0) {
+    return sortedPuzzles;
+  }
+  const clampedTarget = Math.max(
+    0,
+    Math.min(sortedPuzzles.length - 1, pinnedIndex)
+  );
+  if (existingIdx === clampedTarget) {
+    return sortedPuzzles;
+  }
+  const copy = sortedPuzzles.slice();
+  const [pinned] = copy.splice(existingIdx, 1);
+  copy.splice(clampedTarget, 0, pinned);
+  return copy;
+}

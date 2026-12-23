@@ -5,6 +5,7 @@ import {
   TrainingPuzzle,
 } from '../types/chess';
 import { inferRatedFromPgn } from '../utils/ratedFilter';
+import { sortPuzzlesForActiveQueue } from '../utils/puzzleTrainerState';
 
 const VALID_CLASSIFICATIONS: Readonly<Record<string, MoveClassification>> = {
   book: 'Book',
@@ -202,7 +203,7 @@ export async function getAllPuzzlesFromDb(): Promise<TrainingPuzzle[]> {
       const req = store.getAll();
       req.onsuccess = () => {
         const list = (req.result || []) as TrainingPuzzle[];
-        resolve(list);
+        resolve(sortPuzzlesForActiveQueue(list));
       };
       req.onerror = () => reject(req.error);
     });
@@ -436,9 +437,18 @@ export function validateAndMergeBackupData(
       const existingP = puzzlesMap.get(incomingPuzzle.id);
       if (existingP) {
         updatedPuzzles++;
-        // Merge SRS progress intelligently (keep latest attempt)
-        const takeIncoming =
-          (incomingPuzzle.lastAttemptAt || 0) >= (existingP.lastAttemptAt || 0);
+        // Merge SRS progress intelligently (keep latest attempt, solve, or manual requeue)
+        const incomingTs = Math.max(
+          incomingPuzzle.lastAttemptAt || 0,
+          incomingPuzzle.lastSolvedAt || 0,
+          incomingPuzzle.requeuedAt || 0
+        );
+        const existingTs = Math.max(
+          existingP.lastAttemptAt || 0,
+          existingP.lastSolvedAt || 0,
+          existingP.requeuedAt || 0
+        );
+        const takeIncoming = incomingTs >= existingTs;
         puzzlesMap.set(
           incomingPuzzle.id,
           takeIncoming ? (incomingPuzzle as TrainingPuzzle) : existingP

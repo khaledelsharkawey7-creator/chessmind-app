@@ -198,6 +198,10 @@ export interface TrainingPuzzle {
   successes: number;
   totalTimeSpentMs: number;
   lastAttemptAt: number | null;
+  lastSolvedAt?: number | null;
+  solveCount?: number;
+  lastRevealedAt?: number | null;
+  requeuedAt?: number | null;
 }
 
 export interface TrainingRecommendation {

@@ -618,6 +618,10 @@ export function generatePuzzlesFromGames(
         successes: existing?.successes ?? 0,
         totalTimeSpentMs: existing?.totalTimeSpentMs ?? 0,
         lastAttemptAt: existing?.lastAttemptAt ?? null,
+        lastSolvedAt: existing?.lastSolvedAt ?? null,
+        solveCount: existing?.solveCount ?? 0,
+        lastRevealedAt: existing?.lastRevealedAt ?? null,
+        requeuedAt: existing?.requeuedAt ?? null,
       });
     }
   }
@@ -625,18 +629,40 @@ export function generatePuzzlesFromGames(
   return puzzles;
 }
 
+export type PuzzleAttemptOutcome = 'solved' | 'revealed';
+
 /**
  * Update a puzzle's Spaced Repetition schedule after an attempt:
- * - If wrong: returns after 1 day (intervalDays = 1), then next time 3 days, then 7 days.
- * - If solved on first try after wrong history: progresses 1 -> 3 -> 7 days.
+ * - When `outcome === 'revealed'` ("اعرض الحل"): records the attempt without marking solved
+ *   and keeps the puzzle due immediately in the active queue.
+ * - When `outcome === 'solved'` (default): marks `lastSolvedAt` / `solveCount` and advances SRS
+ *   intervals (1 day when wrong tries occurred, or 1 -> 3 -> 7 days on clean solves).
  */
 export function updatePuzzleSpacedRepetition(
   puzzle: TrainingPuzzle,
   solvedOnFirstTry: boolean,
-  timeSpentMs: number
+  timeSpentMs: number,
+  options?: {
+    outcome?: PuzzleAttemptOutcome;
+    nowMs?: number;
+  }
 ): TrainingPuzzle {
-  const now = Date.now();
+  const now = options?.nowMs ?? Date.now();
   const DAY_MS = 24 * 60 * 60 * 1000;
+  const outcome: PuzzleAttemptOutcome = options?.outcome ?? 'solved';
+
+  if (outcome === 'revealed') {
+    return {
+      ...puzzle,
+      attempts: puzzle.attempts + 1,
+      successes: puzzle.successes,
+      totalTimeSpentMs: puzzle.totalTimeSpentMs + Math.max(500, timeSpentMs),
+      lastAttemptAt: now,
+      lastRevealedAt: now,
+      intervalDays: 0,
+      nextReviewAt: now,
+    };
+  }
 
   let nextIntervalDays = 1;
   if (!solvedOnFirstTry) {
@@ -649,14 +675,36 @@ export function updatePuzzleSpacedRepetition(
     else nextIntervalDays = 7;
   }
 
+  const prevSolveCount =
+    puzzle.solveCount ?? (puzzle.successes > 0 ? puzzle.successes : 0);
+
   return {
     ...puzzle,
     attempts: puzzle.attempts + 1,
     successes: puzzle.successes + (solvedOnFirstTry ? 1 : 0),
+    solveCount: prevSolveCount + 1,
+    lastSolvedAt: now,
+    requeuedAt: null,
     totalTimeSpentMs: puzzle.totalTimeSpentMs + Math.max(500, timeSpentMs),
     lastAttemptAt: now,
     intervalDays: nextIntervalDays,
     nextReviewAt: now + nextIntervalDays * DAY_MS,
+  };
+}
+
+/**
+ * Explicitly returns a solved puzzle back to the front of the active training queue
+ * while preserving historical attempts and successes metrics.
+ */
+export function returnPuzzleToActiveTraining(
+  puzzle: TrainingPuzzle,
+  nowMs: number = Date.now()
+): TrainingPuzzle {
+  return {
+    ...puzzle,
+    intervalDays: 0,
+    nextReviewAt: 0,
+    requeuedAt: nowMs,
   };
 }
 

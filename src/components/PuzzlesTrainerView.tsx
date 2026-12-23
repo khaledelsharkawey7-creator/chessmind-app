@@ -3,6 +3,8 @@ import { Chess } from 'chess.js';
 import {
   AlertTriangle,
   BarChart3,
+  Calendar,
+  CheckCheck,
   CheckCircle2,
   ChevronDown,
   ChevronLeft,
@@ -26,6 +28,7 @@ import {
 import {
   PHASE_ARABIC,
   PHASE_ENGLISH,
+  PuzzleAttemptOutcome,
   SUBTHEME_ARABIC,
   SUBTHEME_ENGLISH,
   getPhaseLabel,
@@ -44,12 +47,16 @@ import { InlineExplorerPanel, useInlineExplorer } from './InlineExplorerPanel';
 import { playChessMoveSound, triggerChessHaptic } from '../utils/chessSound';
 import { puzzleEvalStockfishService } from '../services/stockfishEngine';
 import {
+  applyPinnedPuzzlePosition,
   classifyAlternativePuzzleMove,
   computeTerminalPuzzleEval,
+  countActivePendingPuzzles,
   evaluateUserPuzzleMove,
   executePendingComputerReply,
   formatPuzzleBeforeEvalWhitePerspective,
   formatWinDiffPercentLabel,
+  getPuzzleEffectiveSolvedAt,
+  getSolvedPuzzlesList,
   getWhitePerspectiveEvalFromPuzzleCpBefore,
   isFinalUserPuzzleStep,
   isPendingReplyValidForState,
@@ -58,6 +65,7 @@ import {
   PuzzleLiveEval,
   resolveDisplayedNormalPuzzleEval,
   shouldAcceptPuzzleEvalResult,
+  sortPuzzlesForActiveQueue,
   WhitePerspectiveEval,
 } from '../utils/puzzleTrainerState';
 
@@ -84,8 +92,10 @@ interface PuzzlesTrainerViewProps {
   onAttemptCompleted: (
     puzzle: TrainingPuzzle,
     solvedOnFirstTry: boolean,
-    timeSpentMs: number
+    timeSpentMs: number,
+    outcome?: PuzzleAttemptOutcome
   ) => void;
+  onReturnPuzzleToTraining?: (puzzle: TrainingPuzzle) => void;
   onOpenGameAtPly: (gameId: string, ply: number) => void;
 }
 
@@ -103,6 +113,7 @@ export const PuzzlesTrainerView: React.FC<PuzzlesTrainerViewProps> = ({
   onClearCustomSession,
   onExitWarmup,
   onAttemptCompleted,
+  onReturnPuzzleToTraining,
   onOpenGameAtPly,
 }) => {
   const isAr = language === 'ar';
@@ -114,6 +125,17 @@ export const PuzzlesTrainerView: React.FC<PuzzlesTrainerViewProps> = ({
   const [isStatsOpen, setIsStatsOpen] = useState<boolean>(false);
   const [isFiltersOpen, setIsFiltersOpen] = useState<boolean>(false);
   const [isMobileDetailsOpen, setIsMobileDetailsOpen] = useState<boolean>(false);
+  const [viewMode, setViewMode] = useState<'active' | 'solved'>('active');
+  const [reviewingSolvedPuzzleId, setReviewingSolvedPuzzleId] = useState<
+    string | null
+  >(null);
+  const [queueSortTimeMs, setQueueSortTimeMs] = useState<number>(() =>
+    Date.now()
+  );
+  const [pinnedPuzzleState, setPinnedPuzzleState] = useState<{
+    id: string;
+    index: number;
+  } | null>(null);
 
   useEffect(() => {
     setFilterTheme(initialFilterTheme);
@@ -135,16 +157,41 @@ export const PuzzlesTrainerView: React.FC<PuzzlesTrainerViewProps> = ({
     customSessionPuzzles && customSessionPuzzles.length > 0
   );
 
-  const activePuzzleList = useMemo(() => {
+  const filteredBasePuzzles = useMemo(() => {
+    return puzzles.filter((p) => {
+      if (filterTheme !== 'all' && p.theme !== filterTheme) return false;
+      if (filterPhase !== 'all' && p.phase !== filterPhase) return false;
+      if (filterDifficulty !== 'all' && p.difficulty !== filterDifficulty)
+        return false;
+      if (filterOpening !== 'all' && p.eco !== filterOpening) return false;
+      return true;
+    });
+  }, [puzzles, filterTheme, filterPhase, filterDifficulty, filterOpening]);
+
+  const filteredActiveCandidates = useMemo(() => {
+    if (!onlyDueSrs) return filteredBasePuzzles;
+    return filteredBasePuzzles.filter((p) => p.nextReviewAt <= queueSortTimeMs);
+  }, [filteredBasePuzzles, onlyDueSrs, queueSortTimeMs]);
+
+  const activePendingCount = useMemo(
+    () => countActivePendingPuzzles(filteredActiveCandidates, queueSortTimeMs),
+    [filteredActiveCandidates, queueSortTimeMs]
+  );
+
+  const solvedPuzzleList = useMemo(
+    () => getSolvedPuzzlesList(filteredBasePuzzles),
+    [filteredBasePuzzles]
+  );
+
+  const unpinnedActiveSortedList = useMemo(() => {
     if (customSessionPuzzles && customSessionPuzzles.length > 0) {
       return customSessionPuzzles;
     }
 
-    const now = Date.now();
     if (warmupMode) {
       const sorted = [...puzzles].sort((a, b) => {
-        const aDue = a.nextReviewAt <= now ? 0 : 1;
-        const bDue = b.nextReviewAt <= now ? 0 : 1;
+        const aDue = a.nextReviewAt <= queueSortTimeMs ? 0 : 1;
+        const bDue = b.nextReviewAt <= queueSortTimeMs ? 0 : 1;
         if (aDue !== bDue) return aDue - bDue;
         const aFailRate =
           a.attempts > 0 ? (a.attempts - a.successes) / a.attempts : 0.5;
@@ -155,25 +202,38 @@ export const PuzzlesTrainerView: React.FC<PuzzlesTrainerViewProps> = ({
       return sorted.slice(0, 5);
     }
 
-    return puzzles.filter((p) => {
-      if (filterTheme !== 'all' && p.theme !== filterTheme) return false;
-      if (filterPhase !== 'all' && p.phase !== filterPhase) return false;
-      if (filterDifficulty !== 'all' && p.difficulty !== filterDifficulty)
-        return false;
-      if (filterOpening !== 'all' && p.eco !== filterOpening) return false;
-      if (onlyDueSrs && p.nextReviewAt > now) return false;
-      return true;
-    });
+    return sortPuzzlesForActiveQueue(filteredActiveCandidates, queueSortTimeMs);
   }, [
     customSessionPuzzles,
     puzzles,
     warmupMode,
-    filterTheme,
-    filterPhase,
-    filterDifficulty,
-    filterOpening,
-    onlyDueSrs,
+    filteredActiveCandidates,
+    queueSortTimeMs,
   ]);
+
+  const activeSortedList = useMemo(() => {
+    if (!warmupMode && !isCustomSessionActive && pinnedPuzzleState) {
+      return applyPinnedPuzzlePosition(
+        unpinnedActiveSortedList,
+        pinnedPuzzleState.id,
+        pinnedPuzzleState.index
+      );
+    }
+    return unpinnedActiveSortedList;
+  }, [
+    warmupMode,
+    isCustomSessionActive,
+    pinnedPuzzleState,
+    unpinnedActiveSortedList,
+  ]);
+
+  const isSolvedTabActive =
+    !warmupMode && !isCustomSessionActive && viewMode === 'solved';
+  const isShowingSolvedList =
+    isSolvedTabActive && reviewingSolvedPuzzleId === null;
+  const activePuzzleList = isSolvedTabActive
+    ? solvedPuzzleList
+    : activeSortedList;
 
   const [currentIndex, setCurrentIndex] = useState<number>(0);
 
@@ -232,13 +292,23 @@ export const PuzzlesTrainerView: React.FC<PuzzlesTrainerViewProps> = ({
       setPendingComputerReply(null);
       setLiveEval(null);
       setIsNormalEvalSearching(false);
+      setPinnedPuzzleState(null);
+      setReviewingSolvedPuzzleId(null);
+      setViewMode('active');
+      setQueueSortTimeMs(Date.now());
       setEvalResetToken((t) => t + 1);
       setCurrentIndex(0);
     }
   }, [customSessionPuzzles]);
 
-  const currentPuzzle: TrainingPuzzle | null =
-    activePuzzleList[currentIndex] || activePuzzleList[0] || null;
+  const currentPuzzle: TrainingPuzzle | null = isShowingSolvedList
+    ? null
+    : isSolvedTabActive && reviewingSolvedPuzzleId
+    ? solvedPuzzleList.find((p) => p.id === reviewingSolvedPuzzleId) ||
+      solvedPuzzleList[currentIndex] ||
+      solvedPuzzleList[0] ||
+      null
+    : activePuzzleList[currentIndex] || activePuzzleList[0] || null;
 
   useEffect(() => {
     evalRequestIdRef.current++;
@@ -541,6 +611,9 @@ export const PuzzlesTrainerView: React.FC<PuzzlesTrainerViewProps> = ({
 
     if (moveOutcome.kind === 'solved') {
       clearAlternativeCheckState();
+      if (!warmupMode && !isCustomSessionActive && viewMode === 'active') {
+        setPinnedPuzzleState({ id: currentPuzzle.id, index: currentIndex });
+      }
       setBoardPuzzleId(currentPuzzle.id);
       setBoardFen(moveOutcome.nextFen);
       setLastMoveUci(moveOutcome.lastMoveUci);
@@ -551,7 +624,8 @@ export const PuzzlesTrainerView: React.FC<PuzzlesTrainerViewProps> = ({
       onAttemptCompleted(
         currentPuzzle,
         !madeWrongTry,
-        Date.now() - startTimeMs
+        Date.now() - startTimeMs,
+        'solved'
       );
       return;
     }
@@ -605,6 +679,9 @@ export const PuzzlesTrainerView: React.FC<PuzzlesTrainerViewProps> = ({
     // Immediate checkmate always counts as a valid alternative solution without waiting on Stockfish
     if (isAfterCheckmate) {
       clearAlternativeCheckState();
+      if (!warmupMode && !isCustomSessionActive && viewMode === 'active') {
+        setPinnedPuzzleState({ id: targetPuzzleId, index: currentIndex });
+      }
       setBoardPuzzleId(targetPuzzleId);
       setBoardFen(afterFen);
       setLastMoveUci(uci);
@@ -616,7 +693,8 @@ export const PuzzlesTrainerView: React.FC<PuzzlesTrainerViewProps> = ({
       onAttemptCompleted(
         targetPuzzle,
         !madeWrongTrySnapshot,
-        Date.now() - startTimeSnapshot
+        Date.now() - startTimeSnapshot,
+        'solved'
       );
       return;
     }
@@ -625,6 +703,10 @@ export const PuzzlesTrainerView: React.FC<PuzzlesTrainerViewProps> = ({
       applyWrongMove();
       return;
     }
+
+    const shouldPinSnapshot =
+      !warmupMode && !isCustomSessionActive && viewMode === 'active';
+    const currentIndexSnapshot = currentIndex;
 
     const altReqId = ++altCheckRequestIdRef.current;
     evalRequestIdRef.current++;
@@ -740,6 +822,12 @@ export const PuzzlesTrainerView: React.FC<PuzzlesTrainerViewProps> = ({
         });
 
         if (classification.verdict === 'solved_alternative') {
+          if (shouldPinSnapshot) {
+            setPinnedPuzzleState({
+              id: targetPuzzleId,
+              index: currentIndexSnapshot,
+            });
+          }
           setIsCheckingAlternative(false);
           setGoodAlternativeMove(null);
           setLastWrongMove(null);
@@ -753,7 +841,8 @@ export const PuzzlesTrainerView: React.FC<PuzzlesTrainerViewProps> = ({
           onAttemptCompleted(
             targetPuzzle,
             !madeWrongTrySnapshot,
-            Date.now() - startTimeSnapshot
+            Date.now() - startTimeSnapshot,
+            'solved'
           );
           return;
         }
@@ -799,11 +888,15 @@ export const PuzzlesTrainerView: React.FC<PuzzlesTrainerViewProps> = ({
     setStepInLine(replyOutcome.nextStepInLine);
 
     if (replyOutcome.completedPuzzle) {
+      if (!warmupMode && !isCustomSessionActive && viewMode === 'active') {
+        setPinnedPuzzleState({ id: currentPuzzle.id, index: currentIndex });
+      }
       setStatus('solved');
       onAttemptCompleted(
         currentPuzzle,
         !madeWrongTry,
-        Date.now() - startTimeMs
+        Date.now() - startTimeMs,
+        'solved'
       );
     }
   };
@@ -827,7 +920,21 @@ export const PuzzlesTrainerView: React.FC<PuzzlesTrainerViewProps> = ({
     setEvalResetToken((t) => t + 1);
   };
 
-  const handleNavigatePuzzle = (targetIndex: number) => {
+  const resetBoardForTargetPuzzle = (target: TrainingPuzzle) => {
+    inlineExplorer.exitExplorer();
+    setBoardPuzzleId(target.id);
+    setBoardFen(target.fen);
+    setStepInLine(0);
+    setMadeWrongTry(false);
+    setLastWrongMove(null);
+    setShowHint(false);
+    setStatus('playing');
+    setStartTimeMs(Date.now());
+    setLastMoveUci(undefined);
+  };
+
+  const handleNavigatePuzzleDirection = (direction: 'next' | 'prev') => {
+    if (activePuzzleList.length === 0) return;
     evalRequestIdRef.current++;
     clearAlternativeCheckState();
     puzzleEvalStockfishService.stop();
@@ -835,28 +942,62 @@ export const PuzzlesTrainerView: React.FC<PuzzlesTrainerViewProps> = ({
     setLiveEval(null);
     setIsNormalEvalSearching(false);
     setEvalResetToken((t) => t + 1);
-    if (currentPuzzle && targetIndex === currentIndex) {
-      inlineExplorer.exitExplorer();
-      setBoardPuzzleId(currentPuzzle.id);
-      setBoardFen(currentPuzzle.fen);
-      setStepInLine(0);
-      setMadeWrongTry(false);
-      setLastWrongMove(null);
-      setShowHint(false);
-      setStatus('playing');
-      setStartTimeMs(Date.now());
-      setLastMoveUci(undefined);
+
+    const stepOffset = direction === 'next' ? 1 : activePuzzleList.length - 1;
+    const rawTargetIndex = (currentIndex + stepOffset) % activePuzzleList.length;
+    const targetPuzzle = activePuzzleList[rawTargetIndex];
+    const targetId = targetPuzzle?.id;
+
+    if (isSolvedTabActive && reviewingSolvedPuzzleId !== null) {
+      const nextIdx = targetId
+        ? solvedPuzzleList.findIndex((p) => p.id === targetId)
+        : 0;
+      const resolvedIdx = nextIdx >= 0 ? nextIdx : 0;
+      const nextSolved = solvedPuzzleList[resolvedIdx];
+      setReviewingSolvedPuzzleId(nextSolved?.id ?? null);
+      setCurrentIndex(resolvedIdx);
+      if (nextSolved && nextSolved.id === currentPuzzle?.id) {
+        resetBoardForTargetPuzzle(nextSolved);
+      }
+      return;
     }
-    setCurrentIndex(targetIndex);
+
+    const now = Date.now();
+    setPinnedPuzzleState(null);
+    setQueueSortTimeMs(now);
+
+    const freshList =
+      !warmupMode && !isCustomSessionActive
+        ? sortPuzzlesForActiveQueue(
+            onlyDueSrs
+              ? filteredBasePuzzles.filter((p) => p.nextReviewAt <= now)
+              : filteredBasePuzzles,
+            now
+          )
+        : activePuzzleList;
+
+    const targetIdx = targetId
+      ? freshList.findIndex((p) => p.id === targetId)
+      : 0;
+    const resolvedIdx = targetIdx >= 0 ? targetIdx : 0;
+    const resolvedPuzzle = freshList[resolvedIdx];
+    setCurrentIndex(resolvedIdx);
+    if (resolvedPuzzle && resolvedPuzzle.id === currentPuzzle?.id) {
+      resetBoardForTargetPuzzle(resolvedPuzzle);
+    }
   };
 
   const resetForFilterChange = () => {
+    const now = Date.now();
     evalRequestIdRef.current++;
     clearAlternativeCheckState();
     puzzleEvalStockfishService.stop();
     setPendingComputerReply(null);
     setLiveEval(null);
     setIsNormalEvalSearching(false);
+    setPinnedPuzzleState(null);
+    setReviewingSolvedPuzzleId(null);
+    setQueueSortTimeMs(now);
     setEvalResetToken((t) => t + 1);
     setCurrentIndex(0);
     if (currentPuzzle) {
@@ -870,13 +1011,67 @@ export const PuzzlesTrainerView: React.FC<PuzzlesTrainerViewProps> = ({
     }
   };
 
+  const handleSwitchViewMode = (nextMode: 'active' | 'solved') => {
+    const now = Date.now();
+    evalRequestIdRef.current++;
+    clearAlternativeCheckState();
+    puzzleEvalStockfishService.stop();
+    inlineExplorer.exitExplorer();
+    setPendingComputerReply(null);
+    setLiveEval(null);
+    setIsNormalEvalSearching(false);
+    setPinnedPuzzleState(null);
+    setReviewingSolvedPuzzleId(null);
+    setQueueSortTimeMs(now);
+    setViewMode(nextMode);
+    setCurrentIndex(0);
+    setEvalResetToken((t) => t + 1);
+  };
+
+  const handleOpenSolvedPuzzle = (puzzle: TrainingPuzzle) => {
+    evalRequestIdRef.current++;
+    clearAlternativeCheckState();
+    puzzleEvalStockfishService.stop();
+    setPendingComputerReply(null);
+    setLiveEval(null);
+    setIsNormalEvalSearching(false);
+    const idx = solvedPuzzleList.findIndex((p) => p.id === puzzle.id);
+    setReviewingSolvedPuzzleId(puzzle.id);
+    setCurrentIndex(idx >= 0 ? idx : 0);
+    resetBoardForTargetPuzzle(puzzle);
+    setEvalResetToken((t) => t + 1);
+  };
+
+  const handleReturnToActiveTraining = (puzzle: TrainingPuzzle) => {
+    const now = Date.now();
+    evalRequestIdRef.current++;
+    clearAlternativeCheckState();
+    puzzleEvalStockfishService.stop();
+    setPendingComputerReply(null);
+    setLiveEval(null);
+    setIsNormalEvalSearching(false);
+    onReturnPuzzleToTraining?.(puzzle);
+    setPinnedPuzzleState(null);
+    setReviewingSolvedPuzzleId(null);
+    setQueueSortTimeMs(now);
+    setViewMode('active');
+    setCurrentIndex(0);
+    resetBoardForTargetPuzzle(puzzle);
+    setEvalResetToken((t) => t + 1);
+  };
+
   const handleRevealSolution = () => {
     if (!currentPuzzle || status === 'solved' || status === 'revealed') return;
     clearAlternativeCheckState();
     setPendingComputerReply(null);
     setMadeWrongTry(true);
     setStatus('revealed');
-    onAttemptCompleted(currentPuzzle, false, Date.now() - startTimeMs);
+    onAttemptCompleted(
+      currentPuzzle,
+      false,
+      Date.now() - startTimeMs,
+      'revealed'
+    );
   };
 
   const exportPuzzlesFile = (format: 'fen' | 'pgn') => {
@@ -1205,26 +1400,90 @@ export const PuzzlesTrainerView: React.FC<PuzzlesTrainerViewProps> = ({
                 ? 'الكل'
                 : 'All';
 
+            const activeFilterCount = activeParts.length;
+
             return (
-              <button
-                type="button"
-                data-testid="puzzle-filters-toggle"
-                aria-expanded={isFiltersOpen}
-                onClick={() => setIsFiltersOpen((prev) => !prev)}
-                className="w-full px-2.5 sm:px-3.5 py-1.5 sm:py-2 flex items-center justify-between gap-2 bg-[var(--cm-surface-alt)]/70 hover:bg-[var(--cm-surface-hover)] text-[var(--cm-text)] transition-colors"
-              >
-                <div className="flex items-center gap-2 min-w-0">
-                  <Filter className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" />
-                  <span className="font-semibold truncate tabular-nums">
-                    {isAr ? 'فلاتر التمارين' : 'Puzzle Filters'} • {summaryLabel} ({activePuzzleList.length})
+              <div className="w-full px-1.5 sm:px-2.5 py-1 flex items-center justify-between gap-1.5 bg-[var(--cm-surface-alt)]/70 text-[var(--cm-text)]">
+                {!isCustomSessionActive ? (
+                  <div
+                    role="tablist"
+                    data-testid="puzzle-view-mode-tabs"
+                    className="inline-flex items-center p-0.5 rounded-md bg-[var(--cm-surface)] border border-[var(--cm-border)] shrink-0"
+                  >
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={viewMode === 'active'}
+                      data-testid="puzzle-view-active-tab"
+                      onClick={() => handleSwitchViewMode('active')}
+                      className={`cm-press inline-flex items-center gap-1 px-2 sm:px-2.5 py-1 rounded text-[11px] sm:text-xs font-bold whitespace-nowrap transition-colors ${
+                        viewMode === 'active'
+                          ? 'bg-[var(--accent)] text-[var(--accent-text)] shadow-xs'
+                          : 'text-[var(--cm-text-muted)] hover:text-[var(--cm-text)]'
+                      }`}
+                    >
+                      <span>{isAr ? 'للحل' : 'To Solve'}</span>
+                      <span
+                        dir="ltr"
+                        style={{ unicodeBidi: 'isolate' }}
+                        className="font-mono tabular-nums opacity-90"
+                      >
+                        ({activePendingCount})
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={viewMode === 'solved'}
+                      data-testid="puzzle-view-solved-tab"
+                      onClick={() => handleSwitchViewMode('solved')}
+                      className={`cm-press inline-flex items-center gap-1 px-2 sm:px-2.5 py-1 rounded text-[11px] sm:text-xs font-bold whitespace-nowrap transition-colors ${
+                        viewMode === 'solved'
+                          ? 'bg-[var(--accent)] text-[var(--accent-text)] shadow-xs'
+                          : 'text-[var(--cm-text-muted)] hover:text-[var(--cm-text)]'
+                      }`}
+                    >
+                      <CheckCheck className="w-3 h-3 shrink-0" />
+                      <span>{isAr ? 'تم حلها' : 'Solved'}</span>
+                      <span
+                        dir="ltr"
+                        style={{ unicodeBidi: 'isolate' }}
+                        className="font-mono tabular-nums opacity-90"
+                      >
+                        ({solvedPuzzleList.length})
+                      </span>
+                    </button>
+                  </div>
+                ) : (
+                  <span className="px-1.5 text-[11px] sm:text-xs font-semibold truncate tabular-nums">
+                    {isAr
+                      ? `القائمة (${activePuzzleList.length})`
+                      : `Queue (${activePuzzleList.length})`}
                   </span>
-                </div>
-                <ChevronDown
-                  className={`w-4 h-4 text-[var(--cm-text-muted)] shrink-0 transition-transform duration-200 ${
-                    isFiltersOpen ? 'rotate-180' : ''
-                  }`}
-                />
-              </button>
+                )}
+
+                <button
+                  type="button"
+                  data-testid="puzzle-filters-toggle"
+                  aria-expanded={isFiltersOpen}
+                  onClick={() => setIsFiltersOpen((prev) => !prev)}
+                  className="cm-press inline-flex items-center justify-end gap-1.5 px-2 py-1 rounded-md hover:bg-[var(--cm-surface-hover)] text-[var(--cm-text)] min-w-0 transition-colors"
+                >
+                  <Filter className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" />
+                  <span className="font-semibold text-[11px] sm:text-xs sm:hidden whitespace-nowrap">
+                    {isAr ? 'فلاتر' : 'Filters'}
+                    {activeFilterCount > 0 ? ` (${activeFilterCount})` : ''}
+                  </span>
+                  <span className="hidden sm:inline font-semibold truncate tabular-nums">
+                    {isAr ? 'فلاتر التمارين' : 'Puzzle Filters'} • {summaryLabel}
+                  </span>
+                  <ChevronDown
+                    className={`w-3.5 h-3.5 sm:w-4 sm:h-4 text-[var(--cm-text-muted)] shrink-0 transition-transform duration-200 ${
+                      isFiltersOpen ? 'rotate-180' : ''
+                    }`}
+                  />
+                </button>
+              </div>
             );
           })()}
 
@@ -1350,8 +1609,216 @@ export const PuzzlesTrainerView: React.FC<PuzzlesTrainerViewProps> = ({
         </div>
       )}
 
-      {/* Main Interactive Puzzle Area */}
-      {!currentPuzzle ? (
+      {/* Main Interactive Puzzle Area OR Solved List View */}
+      {isShowingSolvedList ? (
+        <div
+          data-testid="solved-puzzles-list"
+          className="flex-1 min-h-0 overflow-y-auto space-y-2.5 pb-4"
+        >
+          {solvedPuzzleList.length === 0 ? (
+            <div className="p-8 sm:p-10 text-center rounded-lg border border-[var(--cm-border)] bg-[var(--cm-surface)] space-y-3">
+              <div className="inline-flex items-center justify-center w-10 h-10 rounded-full bg-[var(--cm-surface-alt)] border border-[var(--cm-border)] text-[var(--cm-text-muted)]">
+                <CheckCheck className="w-5 h-5" />
+              </div>
+              <div className="text-sm font-bold text-[var(--cm-text)]">
+                {isAr
+                  ? 'لا توجد تمارين محلولة بعد'
+                  : 'No solved puzzles yet'}
+              </div>
+              <p className="text-xs text-[var(--cm-text-muted)] max-w-md mx-auto">
+                {isAr
+                  ? 'حل التمارين بنفسك (بدون الضغط على «اعرض الحل») لتظهر هنا مع تاريخ الحل وميعاد المراجعة القادم.'
+                  : 'Solve puzzles on your own (without revealing the solution) to see them here with solve dates and next review schedules.'}
+              </p>
+              <button
+                type="button"
+                onClick={() => handleSwitchViewMode('active')}
+                className="cm-press inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[var(--accent)] text-[var(--accent-text)] text-xs font-bold"
+              >
+                <Play className="w-3.5 h-3.5" />
+                <span>{isAr ? 'الانتقال إلى قائمة للحل' : 'Go to To Solve Queue'}</span>
+              </button>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+              {solvedPuzzleList.map((puzzle) => {
+                const solvedAt = getPuzzleEffectiveSolvedAt(puzzle);
+                const solveCount = Math.max(
+                  1,
+                  puzzle.solveCount ?? (puzzle.successes > 0 ? puzzle.successes : 1)
+                );
+                const dateFormatter = new Intl.DateTimeFormat(
+                  isAr ? 'ar-EG' : 'en-US',
+                  {
+                    month: 'short',
+                    day: 'numeric',
+                    hour: '2-digit',
+                    minute: '2-digit',
+                  }
+                );
+                const shortDateFormatter = new Intl.DateTimeFormat(
+                  isAr ? 'ar-EG' : 'en-US',
+                  {
+                    month: 'short',
+                    day: 'numeric',
+                  }
+                );
+                const solvedDateLabel = solvedAt
+                  ? dateFormatter.format(new Date(solvedAt))
+                  : isAr
+                  ? 'غير محدد'
+                  : 'Unknown';
+                const nowMs = Date.now();
+                const isDueNow = puzzle.nextReviewAt <= nowMs;
+                const daysUntilReview = isDueNow
+                  ? 0
+                  : Math.max(
+                      1,
+                      Math.ceil(
+                        (puzzle.nextReviewAt - nowMs) / (24 * 60 * 60 * 1000)
+                      )
+                    );
+                const nextReviewLabel = isDueNow
+                  ? isAr
+                    ? 'مستحق للمراجعة الآن'
+                    : 'Due for review now'
+                  : isAr
+                  ? `${shortDateFormatter.format(new Date(puzzle.nextReviewAt))} (بعد ${formatDaysCount(daysUntilReview, 'ar')})`
+                  : `${shortDateFormatter.format(new Date(puzzle.nextReviewAt))} (in ${formatDaysCount(daysUntilReview, 'en')})`;
+
+                return (
+                  <div
+                    key={puzzle.id}
+                    data-testid="solved-puzzle-card"
+                    className="rounded-lg border border-[var(--cm-border)] bg-[var(--cm-surface)] p-3 space-y-2.5 shadow-xs hover:border-[var(--cm-border-strong)] transition-colors"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span
+                          aria-hidden="true"
+                          className={`w-2.5 h-2.5 rounded-full border shrink-0 ${
+                            puzzle.userColor === 'white'
+                              ? 'bg-white border-[#8C877B]'
+                              : 'bg-[#181817] border-[#181817] dark:border-[#C8C4B8]'
+                          }`}
+                        />
+                        <div className="min-w-0">
+                          <div className="text-xs sm:text-sm font-bold text-[var(--cm-text)] truncate">
+                            {isAr
+                              ? `ضد ${puzzle.opponentName}`
+                              : `vs ${puzzle.opponentName}`}
+                          </div>
+                          <div className="text-[11px] text-[var(--cm-text-muted)] flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                            <span>
+                              {isAr ? 'النقلة' : 'Move'}{' '}
+                              <span
+                                dir="ltr"
+                                style={{ unicodeBidi: 'isolate' }}
+                                className="font-mono"
+                              >
+                                #{puzzle.moveNumber}
+                              </span>
+                            </span>
+                            <span>•</span>
+                            <span
+                              dir="ltr"
+                              style={{ unicodeBidi: 'isolate' }}
+                              className="font-mono"
+                            >
+                              {puzzle.eco}
+                            </span>
+                            <span>•</span>
+                            <span className="font-medium text-[var(--cm-text)]">
+                              {getSubThemeLabel(puzzle.theme, language)}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/12 border border-emerald-500/30 text-emerald-800 dark:text-emerald-200 whitespace-nowrap shrink-0">
+                        <CheckCircle2 className="w-3 h-3 shrink-0" />
+                        <span>
+                          {isAr ? `حُلّ ${solveCount}×` : `Solved ${solveCount}×`}
+                        </span>
+                      </span>
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-[11px] bg-[var(--cm-surface-alt)]/70 border border-[var(--cm-border)] rounded-md px-2.5 py-1.5">
+                      <div className="flex items-center gap-1 text-[var(--cm-text-muted)] min-w-0">
+                        <Calendar className="w-3 h-3 shrink-0" />
+                        <span className="shrink-0">
+                          {isAr ? 'تاريخ الحل:' : 'Solved:'}
+                        </span>
+                        <span className="font-semibold text-[var(--cm-text)] truncate">
+                          {solvedDateLabel}
+                        </span>
+                      </div>
+                      <div
+                        className={`font-semibold whitespace-nowrap ${
+                          isDueNow
+                            ? 'text-[#B45309] dark:text-[#FBBF24]'
+                            : 'text-[var(--cm-text-muted)]'
+                        }`}
+                      >
+                        {isAr ? 'المراجعة القادمة: ' : 'Next review: '}
+                        <span className={isDueNow ? '' : 'text-[var(--cm-text)]'}>
+                          {nextReviewLabel}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--cm-text-muted)]">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span className="shrink-0">
+                          {isAr ? 'الخطأ → الحل:' : 'Played → Best:'}
+                        </span>
+                        <span
+                          dir="ltr"
+                          style={{ unicodeBidi: 'isolate' }}
+                          className="font-mono font-bold text-[#B91C1C] dark:text-[#F87171]"
+                        >
+                          {puzzle.playedMoveSan}
+                        </span>
+                        <span>→</span>
+                        <span
+                          dir="ltr"
+                          style={{ unicodeBidi: 'isolate' }}
+                          className="font-mono font-bold text-emerald-700 dark:text-emerald-300"
+                        >
+                          {puzzle.bestMoveSan}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-1.5 pt-0.5">
+                      <button
+                        type="button"
+                        data-testid="solved-puzzle-open-btn"
+                        onClick={() => handleOpenSolvedPuzzle(puzzle)}
+                        className="cm-press inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg border border-[var(--cm-border-strong)] bg-[var(--cm-surface-alt)] hover:bg-[var(--cm-surface-hover)] text-[var(--cm-text)] text-[11px] sm:text-xs font-semibold whitespace-nowrap"
+                      >
+                        <Play className="w-3.5 h-3.5 shrink-0" />
+                        <span>{isAr ? 'مراجعة / فتح' : 'Open & Review'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="solved-puzzle-requeue-btn"
+                        onClick={() => handleReturnToActiveTraining(puzzle)}
+                        className="cm-press inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg bg-[var(--accent)] text-[var(--accent-text)] hover:opacity-90 text-[11px] sm:text-xs font-bold whitespace-nowrap"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+                        <span>
+                          {isAr ? 'إعادة للتدريب الآن' : 'Return to Training'}
+                        </span>
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      ) : !currentPuzzle ? (
         <div className="p-10 text-center rounded-lg border border-[var(--cm-border)] bg-[var(--cm-surface)] text-sm text-[var(--cm-text-muted)]">
           {isAr
             ? 'لا توجد تمارين تطابق الفلاتر الحالية. جرّب اختيار "جميع المواضيع" أو حلّل المزيد من المباريات.'
@@ -1362,6 +1829,50 @@ export const PuzzlesTrainerView: React.FC<PuzzlesTrainerViewProps> = ({
           {/* Interactive Board + Compact Info Strip Above + Live Feedback & 2-Row Controls Directly Beneath */}
           <div className="lg:col-span-6 flex flex-col items-center justify-start min-h-0 lg:overflow-y-auto">
             <div className="w-full max-w-[490px] lg:max-w-[min(100%,440px,calc(100vh-24rem))] space-y-1 sm:space-y-1.5">
+              {/* Compact strip when reviewing a puzzle opened from the Solved list */}
+              {isSolvedTabActive && reviewingSolvedPuzzleId !== null && (
+                <div
+                  data-testid="reviewing-solved-strip"
+                  className="flex items-center justify-between gap-1.5 px-2 py-1 rounded-lg border border-emerald-500/35 bg-emerald-500/10 text-[11px] sm:text-xs"
+                >
+                  <button
+                    type="button"
+                    data-testid="back-to-solved-list-btn"
+                    onClick={() => {
+                      evalRequestIdRef.current++;
+                      clearAlternativeCheckState();
+                      puzzleEvalStockfishService.stop();
+                      inlineExplorer.exitExplorer();
+                      setPendingComputerReply(null);
+                      setLiveEval(null);
+                      setIsNormalEvalSearching(false);
+                      setReviewingSolvedPuzzleId(null);
+                    }}
+                    className="cm-press inline-flex items-center gap-1 font-semibold text-emerald-900 dark:text-emerald-200 hover:underline whitespace-nowrap"
+                  >
+                    {isAr ? (
+                      <ChevronRight className="w-3.5 h-3.5 shrink-0" />
+                    ) : (
+                      <ChevronLeft className="w-3.5 h-3.5 shrink-0" />
+                    )}
+                    <span>
+                      {isAr ? 'العودة لقائمة تم حلها' : 'Back to Solved List'}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="reviewing-solved-requeue-btn"
+                    onClick={() => handleReturnToActiveTraining(currentPuzzle)}
+                    className="cm-press inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[var(--accent)] text-[var(--accent-text)] text-[11px] font-bold whitespace-nowrap"
+                  >
+                    <RotateCcw className="w-3 h-3 shrink-0" />
+                    <span>
+                      {isAr ? 'إعادة للتدريب الآن' : 'Return to Training'}
+                    </span>
+                  </button>
+                </div>
+              )}
+
               {/* Compact Info Strip Directly Above the Board */}
               <div
                 data-testid="puzzle-board-info-strip"
@@ -1819,11 +2330,10 @@ export const PuzzlesTrainerView: React.FC<PuzzlesTrainerViewProps> = ({
                           <CheckCircle2 className="w-3.5 h-3.5 text-[var(--cm-accent)] shrink-0" />
                           <span className="truncate">
                             {(() => {
-                              const nextDays = madeWrongTry
-                                ? 1
-                                : currentPuzzle.intervalDays <= 1
-                                ? 3
-                                : 7;
+                              const nextDays =
+                                currentPuzzle.intervalDays > 0
+                                  ? currentPuzzle.intervalDays
+                                  : 1;
                               if (solvedViaAlternativeSan) {
                                 return isAr ? (
                                   <>
@@ -1968,13 +2478,7 @@ export const PuzzlesTrainerView: React.FC<PuzzlesTrainerViewProps> = ({
                   <button
                     type="button"
                     data-testid="puzzle-prev-btn"
-                    onClick={() =>
-                      handleNavigatePuzzle(
-                        currentIndex > 0
-                          ? currentIndex - 1
-                          : activePuzzleList.length - 1
-                      )
-                    }
+                    onClick={() => handleNavigatePuzzleDirection('prev')}
                     className={`cm-press inline-flex items-center justify-center gap-1 px-2 py-1.5 text-[11px] sm:text-xs font-semibold rounded-lg border border-[var(--cm-border-strong)] bg-[var(--cm-surface)] hover:bg-[var(--cm-surface-hover)] text-[var(--cm-text)] whitespace-nowrap ${
                       inlineExplorer.isActive ? 'col-span-5' : 'col-span-3'
                     }`}
@@ -2011,11 +2515,7 @@ export const PuzzlesTrainerView: React.FC<PuzzlesTrainerViewProps> = ({
                   <button
                     type="button"
                     data-testid="puzzle-next-btn"
-                    onClick={() =>
-                      handleNavigatePuzzle(
-                        (currentIndex + 1) % activePuzzleList.length
-                      )
-                    }
+                    onClick={() => handleNavigatePuzzleDirection('next')}
                     className={`cm-press inline-flex items-center justify-center gap-1 px-2.5 py-1.5 text-[11px] sm:text-xs font-bold rounded-lg bg-[var(--accent)] text-[var(--accent-text)] hover:opacity-90 whitespace-nowrap shadow-xs ${
                       inlineExplorer.isActive ? 'col-span-7' : 'col-span-5'
                     }`}
@@ -2095,11 +2595,10 @@ export const PuzzlesTrainerView: React.FC<PuzzlesTrainerViewProps> = ({
                       <CheckCircle2 className="w-4 h-4 text-[var(--cm-accent)] shrink-0" />
                       <span>
                         {(() => {
-                          const nextDays = madeWrongTry
-                            ? 1
-                            : currentPuzzle.intervalDays <= 1
-                            ? 3
-                            : 7;
+                          const nextDays =
+                            currentPuzzle.intervalDays > 0
+                              ? currentPuzzle.intervalDays
+                              : 1;
                           if (solvedViaAlternativeSan) {
                             return isAr ? (
                               <>
@@ -2138,8 +2637,8 @@ export const PuzzlesTrainerView: React.FC<PuzzlesTrainerViewProps> = ({
                       <HelpCircle className="w-4 h-4 shrink-0" />
                       <span>
                         {isAr
-                          ? 'تم عرض الحل — سيعود التمرين للمراجعة بعد يوم واحد. (الرقعة متاحة للاستكشاف!)'
-                          : 'Solution revealed — scheduled for review in 1 day. (Board is open to explore!)'}
+                          ? 'تم عرض الحل — لا يُحتسب التمرين محلولاً وسيبقى في قائمة «للحل». (الرقعة متاحة للاستكشاف!)'
+                          : 'Solution revealed — not counted as solved and kept in your "To Solve" queue. (Board is open to explore!)'}
                       </span>
                     </>
                   )}
