@@ -9,19 +9,19 @@ import {
   PlayerColor,
 } from '../types/chess';
 import {
-  acknowledgeCoachInsight,
   COACH_INSIGHTS_COOLDOWN_STORAGE_KEY,
+  COACH_INSIGHTS_HIDDEN_STORAGE_KEY,
   CoachStorageLike,
   detectClockDecisionPattern,
   detectMissedWinConversion,
   detectOpeningWeakness,
   detectPhaseWeakness,
-  DISMISS_COOLDOWN_MS,
-  DISMISS_COOLDOWN_NEW_RATED_GAMES,
-  dismissCoachInsight,
   evaluateCoachInsights,
   filterAnalyzedRatedGames,
-  recordCoachInsightShown,
+  hasLegacyDismissedInsights,
+  LEGACY_READINESS_DISMISS_STORAGE_KEY,
+  loadCoachInsightsHidden,
+  saveCoachInsightsHidden,
 } from './coachInsightsEngine';
 
 const BASE_NOW_MS = new Date(2026, 11, 22, 18, 0, 0).getTime();
@@ -409,9 +409,7 @@ test('Detector 4 (Missed Wins / Conversion) triggers on >= 2 unconverted +3.0+ r
   assert.equal(insight.action.kind, 'open_games_drawer');
 });
 
-test('Single best insight ranking and persistent localStorage cooldown (dismiss + acknowledge + repeat)', () => {
-  const storage = createMockStorage();
-
+test('Single best insight ranking never auto-hides and supports persistent manual Show/Hide toggle + legacy migration', () => {
   // Construct 12 rated games triggering BOTH Missed Wins (conversion:missed_wins) AND Phase Weakness (phase:endgame)
   const games = Array.from({ length: 12 }, (_, i) =>
     makeGame(i, {
@@ -445,66 +443,79 @@ test('Single best insight ranking and persistent localStorage cooldown (dismiss 
     })
   );
 
-  // 1. Multiple candidates trigger -> only the SINGLE highest-priority insight renders
-  const firstEval = evaluateCoachInsights(games, { storage, nowMs: BASE_NOW_MS });
+  // 1. Multiple candidates trigger -> returns the SINGLE highest-priority insight consistently
+  const firstEval = evaluateCoachInsights(games, { nowMs: BASE_NOW_MS });
   assert.ok(firstEval.allCandidates.length >= 2);
   assert.ok(firstEval.activeInsight);
-  const topKey = firstEval.activeInsight.patternKey;
-  const secondKey = firstEval.allCandidates[1].patternKey;
-  assert.notEqual(topKey, secondKey);
   assert.equal(firstEval.activeInsight.severityScore, firstEval.allCandidates[0].severityScore);
+  // Repeated calls never auto-hide the insight
+  for (let i = 0; i < 5; i++) {
+    const repeatEval = evaluateCoachInsights(games, { nowMs: BASE_NOW_MS + i * 1000 });
+    assert.equal(repeatEval.activeInsight?.patternKey, firstEval.activeInsight.patternKey);
+  }
 
-  // 2. Dismiss top insight -> persists in localStorage and rotates immediately to second insight
-  dismissCoachInsight(storage, firstEval.activeInsight, firstEval.ratedGamesCount, BASE_NOW_MS);
-  assert.ok(storage.map.has(COACH_INSIGHTS_COOLDOWN_STORAGE_KEY));
+  // 2. Clean storage defaults to visible (not hidden) and persists manual Hide -> Show toggle
+  const cleanStorage = createMockStorage();
+  assert.equal(loadCoachInsightsHidden(cleanStorage), false);
+  saveCoachInsightsHidden(cleanStorage, true);
+  assert.equal(cleanStorage.getItem(COACH_INSIGHTS_HIDDEN_STORAGE_KEY), 'true');
+  assert.equal(loadCoachInsightsHidden(cleanStorage), true);
+  saveCoachInsightsHidden(cleanStorage, false);
+  assert.equal(cleanStorage.getItem(COACH_INSIGHTS_HIDDEN_STORAGE_KEY), 'false');
+  assert.equal(loadCoachInsightsHidden(cleanStorage), false);
 
-  const afterDismiss = evaluateCoachInsights(games, { storage, nowMs: BASE_NOW_MS + 1000 });
-  assert.equal(afterDismiss.activeInsight?.patternKey, secondKey);
+  // 3. Legacy dismissed cooldown entry in localStorage starts collapsed (showing Show bar) and can be reopened
+  const legacyDismissedStorage = createMockStorage();
+  legacyDismissedStorage.setItem(
+    COACH_INSIGHTS_COOLDOWN_STORAGE_KEY,
+    JSON.stringify({
+      version: 1,
+      entries: {
+        'phase:endgame': {
+          patternKey: 'phase:endgame',
+          detectorId: 'phase',
+          showCount: 2,
+          lastShownAtMs: BASE_NOW_MS,
+          lastShownRatedCount: 12,
+          dismissedAtMs: BASE_NOW_MS,
+          dismissedRatedCount: 12,
+        },
+      },
+    })
+  );
+  assert.equal(hasLegacyDismissedInsights(legacyDismissedStorage), true);
+  assert.equal(loadCoachInsightsHidden(legacyDismissedStorage), true);
+  // Clicking "Show" saves explicit false and overrides legacy dismiss permanently
+  saveCoachInsightsHidden(legacyDismissedStorage, false);
+  assert.equal(loadCoachInsightsHidden(legacyDismissedStorage), false);
 
-  // 3. Still suppressed after only 7 new rated games (< 8) and 4 days (< 5)
-  const sevenMoreGames = [...games, ...makeHealthyRatedGames(7, 200)];
-  const fourDaysLater = BASE_NOW_MS + 4 * 86_400_000;
-  const stillMuted = evaluateCoachInsights(sevenMoreGames, { storage, nowMs: fourDaysLater });
-  assert.notEqual(stillMuted.activeInsight?.patternKey, topKey);
+  // 4. Legacy readiness date key also migrates cleanly to collapsed bar until user clicks Show
+  const legacyDateStorage = createMockStorage();
+  legacyDateStorage.setItem(LEGACY_READINESS_DISMISS_STORAGE_KEY, '2026-12-23');
+  assert.equal(hasLegacyDismissedInsights(legacyDateStorage), true);
+  assert.equal(loadCoachInsightsHidden(legacyDateStorage), true);
+  saveCoachInsightsHidden(legacyDateStorage, false);
+  assert.equal(loadCoachInsightsHidden(legacyDateStorage), false);
 
-  // 4. Unlocks after 8 new rated games
-  const eightMoreGames = [...games, ...makeHealthyRatedGames(8, 200)];
-  const afterEightGames = evaluateCoachInsights(eightMoreGames, { storage, nowMs: BASE_NOW_MS + 1000 });
-  assert.ok(afterEightGames.allCandidates.some((c) => c.patternKey === topKey));
-  // Using original 12-game list 5 days later also unlocks cooldown
-  const afterFiveDays = evaluateCoachInsights(games, {
-    storage,
-    nowMs: BASE_NOW_MS + DISMISS_COOLDOWN_MS + 1000,
-  });
-  assert.equal(afterFiveDays.activeInsight?.patternKey, topKey);
-
-  // 5. Acknowledge (action button) suppresses while no new rated games arrived
-  const ackStorage = createMockStorage();
-  acknowledgeCoachInsight(ackStorage, firstEval.activeInsight, firstEval.ratedGamesCount, BASE_NOW_MS);
-  const afterAckSameCount = evaluateCoachInsights(games, {
-    storage: ackStorage,
-    nowMs: BASE_NOW_MS + 60_000,
-  });
-  assert.equal(afterAckSameCount.activeInsight?.patternKey, secondKey);
-
-  // New rated game added re-enables acknowledged insight
-  const oneMoreGame = [...games, ...makeHealthyRatedGames(1, 300)];
-  const afterOneNew = evaluateCoachInsights(oneMoreGame, {
-    storage: ackStorage,
-    nowMs: BASE_NOW_MS + 60_000,
-  });
-  assert.equal(afterOneNew.activeInsight?.patternKey, topKey);
-
-  // 6. Repeat shown >= 3 times with 0 new rated games suppresses stale top pattern
-  const repeatStorage = createMockStorage();
-  recordCoachInsightShown(repeatStorage, firstEval.activeInsight, 12, BASE_NOW_MS);
-  recordCoachInsightShown(repeatStorage, firstEval.activeInsight, 12, BASE_NOW_MS + 1000);
-  recordCoachInsightShown(repeatStorage, firstEval.activeInsight, 12, BASE_NOW_MS + 2000);
-  const afterRepeats = evaluateCoachInsights(games, {
-    storage: repeatStorage,
-    nowMs: BASE_NOW_MS + 3000,
-  });
-  assert.equal(afterRepeats.activeInsight?.patternKey, secondKey);
-
-  assert.equal(DISMISS_COOLDOWN_NEW_RATED_GAMES, 8);
+  // 5. Legacy automatic read/acknowledge entries (no explicit dismiss) do NOT keep the card hidden
+  const legacyAutoHiddenStorage = createMockStorage();
+  legacyAutoHiddenStorage.setItem(
+    COACH_INSIGHTS_COOLDOWN_STORAGE_KEY,
+    JSON.stringify({
+      version: 1,
+      entries: {
+        'phase:endgame': {
+          patternKey: 'phase:endgame',
+          detectorId: 'phase',
+          showCount: 5,
+          lastShownAtMs: BASE_NOW_MS,
+          lastShownRatedCount: 12,
+          acknowledgedAtMs: BASE_NOW_MS,
+          acknowledgedRatedCount: 12,
+        },
+      },
+    })
+  );
+  assert.equal(hasLegacyDismissedInsights(legacyAutoHiddenStorage), false);
+  assert.equal(loadCoachInsightsHidden(legacyAutoHiddenStorage), false);
 });

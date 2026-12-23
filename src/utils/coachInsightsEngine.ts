@@ -79,7 +79,6 @@ export interface CoachInsightCooldownStore {
 export type CoachStorageLike = Pick<Storage, 'getItem' | 'setItem'>;
 
 export interface EvaluateCoachInsightsOptions {
-  storage?: CoachStorageLike | null;
   nowMs?: number;
 }
 
@@ -89,13 +88,12 @@ export interface CoachInsightsEvaluation {
   activeInsight: CoachInsight | null;
 }
 
+export const COACH_INSIGHTS_HIDDEN_STORAGE_KEY = 'chessmind_coach_insights_hidden_v1';
 export const COACH_INSIGHTS_COOLDOWN_STORAGE_KEY = 'chessmind_coach_insights_cooldown_v1';
+export const LEGACY_READINESS_DISMISS_STORAGE_KEY = 'chessmind_daily_readiness_dismissed_date';
 export const MIN_RATED_GAMES_FOR_INSIGHTS = 8;
 export const RECENT_RATED_WINDOW = 15;
 export const MIN_OPENING_SAMPLE_GAMES = 4;
-export const DISMISS_COOLDOWN_NEW_RATED_GAMES = 8;
-export const DISMISS_COOLDOWN_MS = 5 * 24 * 60 * 60 * 1000; // 5 days
-export const REPEATED_SHOW_SUPPRESS_THRESHOLD = 3;
 
 const GENERIC_OPENING_NAMES = new Set([
   '',
@@ -1006,7 +1004,7 @@ export function detectMissedWinConversion(
 }
 
 // ============================================================================
-// Persistent Anti-Repetition Cooldown Memory (`localStorage`)
+// Persistent Manual Show / Hide Preference (`localStorage`) + Legacy Migration
 // ============================================================================
 
 export function loadCoachInsightCooldownStore(
@@ -1036,169 +1034,77 @@ export function loadCoachInsightCooldownStore(
   }
 }
 
-export function saveCoachInsightCooldownStore(
+/**
+ * Detects whether the user explicitly dismissed the insights card in an earlier
+ * version (stored under legacy `chessmind_coach_insights_cooldown_v1` `dismissedAtMs`
+ * or `chessmind_daily_readiness_dismissed_date`). Automatic read/action entries
+ * (`showCount` / `acknowledgedAtMs`) do NOT count as hidden.
+ */
+export function hasLegacyDismissedInsights(
+  storage?: CoachStorageLike | null
+): boolean {
+  if (!storage) return false;
+  try {
+    const legacyStore = loadCoachInsightCooldownStore(storage);
+    const entries = Object.values(legacyStore.entries);
+    if (entries.some((entry) => entry && typeof entry.dismissedAtMs === 'number')) {
+      return true;
+    }
+    const legacyDate = storage.getItem(LEGACY_READINESS_DISMISS_STORAGE_KEY);
+    if (typeof legacyDate === 'string' && legacyDate.trim().length > 0) {
+      return true;
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
+/**
+ * Loads the user's persisted manual Show/Hide state for the Overview insights card.
+ * Falls back to legacy dismissed keys on first load after upgrade so previously
+ * dismissed cards render the compact "Show Insights" bar instead of disappearing.
+ */
+export function loadCoachInsightsHidden(
+  storage?: CoachStorageLike | null
+): boolean {
+  if (!storage) return false;
+  try {
+    const explicit = storage.getItem(COACH_INSIGHTS_HIDDEN_STORAGE_KEY);
+    if (explicit === 'true' || explicit === '1') return true;
+    if (explicit === 'false' || explicit === '0') return false;
+  } catch {
+    return false;
+  }
+  return hasLegacyDismissedInsights(storage);
+}
+
+/**
+ * Persists the user's manual Show/Hide toggle in `localStorage`.
+ */
+export function saveCoachInsightsHidden(
   storage: CoachStorageLike | null | undefined,
-  store: CoachInsightCooldownStore
+  hidden: boolean
 ): void {
   if (!storage) return;
   try {
-    storage.setItem(COACH_INSIGHTS_COOLDOWN_STORAGE_KEY, JSON.stringify(store));
+    storage.setItem(COACH_INSIGHTS_HIDDEN_STORAGE_KEY, hidden ? 'true' : 'false');
   } catch {
     // ignore storage quota errors
   }
 }
 
-export function isInsightSuppressedByCooldown(
-  entry: CoachInsightMemoryEntry | undefined,
-  totalRatedGames: number,
-  nowMs: number = Date.now()
-): boolean {
-  if (!entry) return false;
-
-  // 1. Dismissed by user (`×`): mute until >= 8 new rated games OR >= 5 days elapsed
-  if (
-    typeof entry.dismissedAtMs === 'number' &&
-    typeof entry.dismissedRatedCount === 'number'
-  ) {
-    const newGamesSinceDismiss = totalRatedGames - entry.dismissedRatedCount;
-    const elapsedSinceDismiss = nowMs - entry.dismissedAtMs;
-    if (
-      newGamesSinceDismiss < DISMISS_COOLDOWN_NEW_RATED_GAMES &&
-      elapsedSinceDismiss < DISMISS_COOLDOWN_MS
-    ) {
-      return true;
-    }
-  }
-
-  // 2. Acknowledged via action button: suppress while no new rated games arrived (within 5 days)
-  if (
-    typeof entry.acknowledgedAtMs === 'number' &&
-    typeof entry.acknowledgedRatedCount === 'number'
-  ) {
-    const elapsedSinceAck = nowMs - entry.acknowledgedAtMs;
-    if (
-      totalRatedGames <= entry.acknowledgedRatedCount &&
-      elapsedSinceAck < DISMISS_COOLDOWN_MS
-    ) {
-      return true;
-    }
-  }
-
-  // 3. Repeatedly shown without any new rated games: allow fresher patterns to surface
-  if (
-    entry.showCount >= REPEATED_SHOW_SUPPRESS_THRESHOLD &&
-    totalRatedGames <= entry.lastShownRatedCount &&
-    nowMs - entry.lastShownAtMs < DISMISS_COOLDOWN_MS
-  ) {
-    return true;
-  }
-
-  return false;
-}
-
-export function recordCoachInsightShown(
-  storage: CoachStorageLike | null | undefined,
-  insight: Pick<CoachInsight, 'patternKey' | 'detectorId'>,
-  totalRatedGames: number,
-  nowMs: number = Date.now()
-): CoachInsightCooldownStore {
-  const store = loadCoachInsightCooldownStore(storage);
-  const existing = store.entries[insight.patternKey];
-
-  const resetCountBecauseNewGames =
-    existing && totalRatedGames > existing.lastShownRatedCount;
-
-  store.entries[insight.patternKey] = {
-    patternKey: insight.patternKey,
-    detectorId: insight.detectorId,
-    showCount: existing ? (resetCountBecauseNewGames ? 1 : existing.showCount + 1) : 1,
-    lastShownAtMs: nowMs,
-    lastShownRatedCount: totalRatedGames,
-    ...(existing?.acknowledgedAtMs !== undefined
-      ? {
-          acknowledgedAtMs: existing.acknowledgedAtMs,
-          acknowledgedRatedCount: existing.acknowledgedRatedCount,
-        }
-      : {}),
-    ...(existing?.dismissedAtMs !== undefined
-      ? {
-          dismissedAtMs: existing.dismissedAtMs,
-          dismissedRatedCount: existing.dismissedRatedCount,
-        }
-      : {}),
-  };
-
-  saveCoachInsightCooldownStore(storage, store);
-  return store;
-}
-
-export function acknowledgeCoachInsight(
-  storage: CoachStorageLike | null | undefined,
-  insight: Pick<CoachInsight, 'patternKey' | 'detectorId'>,
-  totalRatedGames: number,
-  nowMs: number = Date.now()
-): CoachInsightCooldownStore {
-  const store = loadCoachInsightCooldownStore(storage);
-  const existing = store.entries[insight.patternKey];
-
-  store.entries[insight.patternKey] = {
-    patternKey: insight.patternKey,
-    detectorId: insight.detectorId,
-    showCount: existing?.showCount ?? 1,
-    lastShownAtMs: existing?.lastShownAtMs ?? nowMs,
-    lastShownRatedCount: existing?.lastShownRatedCount ?? totalRatedGames,
-    acknowledgedAtMs: nowMs,
-    acknowledgedRatedCount: totalRatedGames,
-    ...(existing?.dismissedAtMs !== undefined
-      ? {
-          dismissedAtMs: existing.dismissedAtMs,
-          dismissedRatedCount: existing.dismissedRatedCount,
-        }
-      : {}),
-  };
-
-  saveCoachInsightCooldownStore(storage, store);
-  return store;
-}
-
-export function dismissCoachInsight(
-  storage: CoachStorageLike | null | undefined,
-  insight: Pick<CoachInsight, 'patternKey' | 'detectorId'>,
-  totalRatedGames: number,
-  nowMs: number = Date.now()
-): CoachInsightCooldownStore {
-  const store = loadCoachInsightCooldownStore(storage);
-  const existing = store.entries[insight.patternKey];
-
-  store.entries[insight.patternKey] = {
-    patternKey: insight.patternKey,
-    detectorId: insight.detectorId,
-    showCount: existing?.showCount ?? 1,
-    lastShownAtMs: existing?.lastShownAtMs ?? nowMs,
-    lastShownRatedCount: existing?.lastShownRatedCount ?? totalRatedGames,
-    dismissedAtMs: nowMs,
-    dismissedRatedCount: totalRatedGames,
-    ...(existing?.acknowledgedAtMs !== undefined
-      ? {
-          acknowledgedAtMs: existing.acknowledgedAtMs,
-          acknowledgedRatedCount: existing.acknowledgedRatedCount,
-        }
-      : {}),
-  };
-
-  saveCoachInsightCooldownStore(storage, store);
-  return store;
-}
-
 /**
  * Runs all 4 independent baseline-relative detectors strictly over analyzed Rated games,
- * ranks candidates by severity score (0..100), applies persistent cooldown suppression,
- * and returns ONLY the single best actionable insight (or `null` when silent).
+ * ranks candidates by severity score (0..100), and returns the single highest-priority
+ * actionable insight (or `null` when rated sample is insufficient or no pattern triggers).
+ * Visibility is strictly controlled manually by the user via Show/Hide toggle.
  */
 export function evaluateCoachInsights(
   games: readonly AnalyzedGame[],
-  options: EvaluateCoachInsightsOptions = {}
+  _options: EvaluateCoachInsightsOptions = {}
 ): CoachInsightsEvaluation {
+  void _options;
   const ratedGames = filterAnalyzedRatedGames(games);
   const ratedGamesCount = ratedGames.length;
 
@@ -1224,22 +1130,9 @@ export function evaluateCoachInsights(
     return a.patternKey.localeCompare(b.patternKey);
   });
 
-  const store = loadCoachInsightCooldownStore(options.storage);
-  const nowMs = options.nowMs ?? Date.now();
-
-  const activeInsight =
-    rawCandidates.find(
-      (candidate) =>
-        !isInsightSuppressedByCooldown(
-          store.entries[candidate.patternKey],
-          ratedGamesCount,
-          nowMs
-        )
-    ) ?? null;
-
   return {
     ratedGamesCount,
     allCandidates: rawCandidates,
-    activeInsight,
+    activeInsight: rawCandidates[0] ?? null,
   };
 }

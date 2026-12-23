@@ -2814,10 +2814,10 @@ export default function App() {
         />
       ) : (
         <main
-          className={`flex-1 w-full max-w-[1440px] mx-auto px-3 sm:px-6 ${
+          className={`flex-1 w-full max-w-[1440px] mx-auto ${
             isDesktopBoardWorkspace
-              ? 'py-3 min-h-0 flex flex-col gap-3 lg:overflow-hidden'
-              : 'py-4 space-y-4'
+              ? 'px-2.5 sm:px-6 py-1.5 sm:py-3 min-h-0 flex flex-col gap-1.5 sm:gap-3 lg:overflow-hidden'
+              : 'px-3 sm:px-6 py-4 space-y-4'
           }`}
         >
           {/* Clean Reset on App Update Banner */}
@@ -3508,7 +3508,7 @@ export default function App() {
           {showStatisticalScopeBar && (
             <section
               data-testid="global-scope-bar"
-              className="rounded-xl border border-[var(--cm-border)] bg-[var(--cm-surface)] overflow-hidden shrink-0"
+              className="rounded-lg sm:rounded-xl border border-[var(--cm-border)] bg-[var(--cm-surface)] overflow-hidden shrink-0"
             >
               {/* Single Compact Summary Toggle Row */}
               <button
@@ -3516,7 +3516,7 @@ export default function App() {
                 data-testid="scope-bar-toggle"
                 aria-expanded={isScopeBarExpanded}
                 onClick={() => setIsScopeBarExpanded((v) => !v)}
-                className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs hover:bg-[var(--cm-surface-alt)]/50 transition-colors"
+                className="w-full px-2.5 sm:px-3.5 py-1.5 sm:py-2.5 flex items-center justify-between gap-2 text-xs hover:bg-[var(--cm-surface-alt)]/50 transition-colors"
               >
                 <div className="flex items-center gap-2 min-w-0">
                   <Layers className="w-3.5 h-3.5 text-[var(--cm-accent)] shrink-0" />

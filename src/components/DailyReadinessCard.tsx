@@ -1,22 +1,23 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
   BookOpen,
   Brain,
+  Eye,
+  EyeOff,
   Layers,
+  Sparkles,
   TrendingDown,
-  X,
   Zap,
 } from 'lucide-react';
 import { AnalyzedGame, AppLanguage } from '../types/chess';
 import {
-  acknowledgeCoachInsight,
   CoachInsight,
   CoachInsightAction,
-  dismissCoachInsight,
   evaluateCoachInsights,
-  recordCoachInsightShown,
+  loadCoachInsightsHidden,
+  saveCoachInsightsHidden,
 } from '../utils/coachInsightsEngine';
 
 interface DailyReadinessCardProps {
@@ -48,35 +49,77 @@ export const DailyReadinessCard: React.FC<DailyReadinessCardProps> = ({
   onAction,
 }) => {
   const isAr = language === 'ar';
-  const [memoryVersion, setMemoryVersion] = useState<number>(0);
-  const recordedInSessionRef = useRef<Set<string>>(new Set());
+  const [isHidden, setIsHidden] = useState<boolean>(() =>
+    loadCoachInsightsHidden(typeof window !== 'undefined' ? window.localStorage : null)
+  );
 
-  const evaluation = useMemo(() => {
-    const storage = typeof window !== 'undefined' ? window.localStorage : null;
-    return evaluateCoachInsights(games, {
-      storage,
-      nowMs: Date.now(),
-    });
-  }, [games, memoryVersion]);
-
+  const evaluation = useMemo(() => evaluateCoachInsights(games), [games]);
   const activeInsight = evaluation.activeInsight;
-
-  // Record a shown impression once per session per patternKey (without triggering a re-render)
-  useEffect(() => {
-    if (!activeInsight || typeof window === 'undefined') return;
-    if (recordedInSessionRef.current.has(activeInsight.patternKey)) return;
-    recordedInSessionRef.current.add(activeInsight.patternKey);
-    recordCoachInsightShown(
-      window.localStorage,
-      activeInsight,
-      evaluation.ratedGamesCount,
-      Date.now()
-    );
-  }, [activeInsight?.patternKey, evaluation.ratedGamesCount]);
 
   // Silent by default: render nothing when rated sample is insufficient or no pattern triggers
   if (!activeInsight) {
     return null;
+  }
+
+  const handleHide = () => {
+    if (typeof window !== 'undefined') {
+      saveCoachInsightsHidden(window.localStorage, true);
+    }
+    setIsHidden(true);
+  };
+
+  const handleShow = () => {
+    if (typeof window !== 'undefined') {
+      saveCoachInsightsHidden(window.localStorage, false);
+    }
+    setIsHidden(false);
+  };
+
+  const handleActionClick = () => {
+    onAction?.(activeInsight.action);
+  };
+
+  // Collapsed slim single-line toggle bar when hidden (including migrated legacy dismissed state)
+  if (isHidden) {
+    return (
+      <div
+        data-testid="daily-readiness-collapsed"
+        className="rounded-xl border border-[var(--cm-border)] bg-[var(--cm-surface)] overflow-hidden shadow-2xs transition-colors"
+      >
+        <button
+          type="button"
+          data-testid="daily-readiness-show-btn"
+          onClick={handleShow}
+          aria-expanded={false}
+          aria-label={isAr ? 'إظهار كرت النصائح' : 'Show coach insights card'}
+          className="w-full px-3 sm:px-3.5 py-2 flex items-center justify-between gap-2 text-xs hover:bg-[var(--cm-surface-alt)]/60 transition-colors cm-press"
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <Sparkles
+              className="w-3.5 h-3.5 text-[var(--accent)] shrink-0"
+              aria-hidden="true"
+            />
+            <span className="font-semibold text-[var(--cm-text-muted)] truncate">
+              {isAr ? 'كرت النصائح مخفي' : 'Coach insights hidden'}
+            </span>
+            <span
+              aria-hidden="true"
+              className="hidden sm:inline text-[var(--cm-border-strong)]"
+            >
+              •
+            </span>
+            <span className="hidden sm:inline text-[11px] text-[var(--cm-text-muted)] truncate">
+              {isAr ? activeInsight.categoryBadgeAr : activeInsight.categoryBadgeEn}
+            </span>
+          </div>
+
+          <span className="inline-flex items-center gap-1 text-[11px] font-bold text-[var(--accent)] shrink-0 whitespace-nowrap">
+            <Eye className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+            <span>{isAr ? 'إظهار كرت النصائح' : 'Show Insights'}</span>
+          </span>
+        </button>
+      </div>
+    );
   }
 
   const isHighSeverity = activeInsight.severity === 'high';
@@ -90,31 +133,6 @@ export const DailyReadinessCard: React.FC<DailyReadinessCardProps> = ({
     ? 'text-[var(--sem-bad-text)] bg-[var(--cm-surface)]/80 border-[var(--sem-bad-border)]/35'
     : 'text-[var(--sem-warn-text)] bg-[var(--cm-surface)]/80 border-[var(--sem-warn-border)]/35';
 
-  const handleDismiss = () => {
-    if (typeof window !== 'undefined') {
-      dismissCoachInsight(
-        window.localStorage,
-        activeInsight,
-        evaluation.ratedGamesCount,
-        Date.now()
-      );
-    }
-    setMemoryVersion((v) => v + 1);
-  };
-
-  const handleActionClick = () => {
-    if (typeof window !== 'undefined') {
-      acknowledgeCoachInsight(
-        window.localStorage,
-        activeInsight,
-        evaluation.ratedGamesCount,
-        Date.now()
-      );
-    }
-    onAction?.(activeInsight.action);
-    setMemoryVersion((v) => v + 1);
-  };
-
   return (
     <section
       data-testid="daily-readiness-card"
@@ -124,7 +142,7 @@ export const DailyReadinessCard: React.FC<DailyReadinessCardProps> = ({
       aria-label={isAr ? activeInsight.titleAr : activeInsight.titleEn}
       className={`rounded-xl border px-3.5 py-2.5 shadow-2xs transition-colors cm-panel-slide ${containerClass}`}
     >
-      {/* Visually top-left rated badge + top-right dismiss button (explicit LTR avoids RTL/LTR collision) */}
+      {/* Visually top-left rated badge + top-right Hide toggle button (explicit LTR avoids RTL/LTR collision) */}
       <div dir="ltr" className="flex items-center justify-between gap-2 mb-2">
         <span
           data-testid="coach-insight-rated-badge"
@@ -135,17 +153,16 @@ export const DailyReadinessCard: React.FC<DailyReadinessCardProps> = ({
 
         <button
           type="button"
-          data-testid="daily-readiness-dismiss"
-          onClick={handleDismiss}
-          title={isAr ? 'إخفاء هذه الملاحظة مؤقتاً' : 'Dismiss this insight'}
-          aria-label={
-            isAr
-              ? 'إخفاء هذه الملاحظة مؤقتاً'
-              : 'Dismiss this insight'
-          }
-          className="p-1 -m-0.5 rounded-md text-[var(--cm-text-muted)] hover:text-[var(--cm-text)] hover:bg-black/5 dark:hover:bg-white/10 transition-colors shrink-0 cm-press"
+          dir={isAr ? 'rtl' : 'ltr'}
+          data-testid="daily-readiness-hide-btn"
+          onClick={handleHide}
+          aria-expanded={true}
+          title={isAr ? 'إخفاء كرت النصائح' : 'Hide insights card'}
+          aria-label={isAr ? 'إخفاء كرت النصائح' : 'Hide insights card'}
+          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-[var(--cm-border)] bg-[var(--cm-surface)]/75 hover:bg-[var(--cm-surface)] text-[11px] font-semibold text-[var(--cm-text-muted)] hover:text-[var(--cm-text)] transition-colors shrink-0 whitespace-nowrap cm-press"
         >
-          <X className="w-3.5 h-3.5" />
+          <EyeOff className="w-3 h-3 shrink-0" aria-hidden="true" />
+          <span>{isAr ? 'إخفاء' : 'Hide'}</span>
         </button>
       </div>
 
@@ -190,7 +207,11 @@ export const DailyReadinessCard: React.FC<DailyReadinessCardProps> = ({
                   <span className="text-[var(--cm-text-muted)]">
                     {isAr ? stat.labelAr : stat.labelEn}:
                   </span>
-                  <strong className="font-mono font-bold" dir="ltr">
+                  <strong
+                    className="font-mono font-bold"
+                    dir="ltr"
+                    style={{ unicodeBidi: 'isolate' }}
+                  >
                     {stat.value}
                   </strong>
                 </span>

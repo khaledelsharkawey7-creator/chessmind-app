@@ -1420,14 +1420,14 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
         </div>
       )}
 
-      {/* Compact Board Controls: Mobile Virtual Draw Arrows Mode + Quick Sound Mute/Unmute */}
+      {/* Compact Single-Row Board Controls: Draw Arrows (colors when active) + Clear Marks + Sound */}
       {(allowUserArrows || interactive) && (
         <div
           dir={isArBoard ? 'rtl' : 'ltr'}
           data-testid="user-arrows-toolbar"
-          className="flex flex-wrap items-center justify-between gap-1.5 px-0.5 py-1 text-[11px]"
+          className="flex items-center justify-between gap-1 px-0.5 py-0.5 text-[11px] flex-nowrap overflow-x-auto"
         >
-          <div className="flex flex-wrap items-center gap-1.5">
+          <div className="flex items-center gap-1 min-w-0 shrink-0">
             {allowUserArrows && (
               <>
                 <button
@@ -1435,7 +1435,7 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
                   data-testid="toggle-draw-arrow-mode"
                   aria-pressed={drawMode}
                   onClick={() => setDrawMode((v) => !v)}
-                  className={`cm-press inline-flex items-center gap-1 px-2.5 py-1 rounded-md font-semibold whitespace-nowrap ${
+                  className={`cm-press inline-flex items-center gap-1 px-2 py-0.5 rounded-md font-semibold whitespace-nowrap ${
                     drawMode
                       ? 'bg-[var(--accent)] text-[var(--accent-text)] border border-[var(--accent)]'
                       : 'bg-[var(--cm-surface)] text-[var(--cm-text)] border border-[var(--cm-border-strong)] hover:bg-[var(--cm-surface-hover)]'
@@ -1447,67 +1447,65 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
                   }
                 >
                   <PenTool className="w-3 h-3 shrink-0" />
-                  <span>
-                    {drawMode
-                      ? isArBoard
-                        ? 'رسم الأسهم: مفعل'
-                        : 'Draw Arrows: On'
-                      : isArBoard
-                      ? 'رسم الأسهم'
-                      : 'Draw Arrows'}
-                  </span>
+                  <span>{isArBoard ? 'رسم الأسهم' : 'Draw Arrows'}</span>
                 </button>
 
-                <div
-                  className="flex items-center gap-1"
-                  role="group"
-                  aria-label={isArBoard ? 'لون السهم' : 'Arrow color'}
-                >
-                  {USER_ARROW_COLOR_ORDER.map((c) => {
-                    const meta = ARROW_COLOR_META[c];
-                    const isSelectedColor = selectedArrowColor === c;
-                    return (
-                      <button
-                        key={c}
-                        type="button"
-                        data-testid={`arrow-color-${c}`}
-                        aria-label={
-                          isArBoard
-                            ? `لون السهم: ${meta.labelAr}`
-                            : `Arrow color: ${meta.labelEn}`
-                        }
-                        aria-pressed={isSelectedColor}
-                        onClick={() => setSelectedArrowColor(c)}
-                        className={`cm-press w-5 h-5 rounded-full border-2 ${
-                          isSelectedColor
-                            ? 'scale-110 border-[var(--cm-text)] ring-1 ring-offset-1 ring-[var(--cm-accent)]'
-                            : 'border-white/70 dark:border-black/40 opacity-75 hover:opacity-100'
-                        }`}
-                        style={{ backgroundColor: meta.hex }}
-                      />
-                    );
-                  })}
-                </div>
+                {drawMode && (
+                  <div
+                    className="flex items-center gap-1 shrink-0"
+                    role="group"
+                    aria-label={isArBoard ? 'لون السهم' : 'Arrow color'}
+                  >
+                    {USER_ARROW_COLOR_ORDER.map((c) => {
+                      const meta = ARROW_COLOR_META[c];
+                      const isSelectedColor = selectedArrowColor === c;
+                      return (
+                        <button
+                          key={c}
+                          type="button"
+                          data-testid={`arrow-color-${c}`}
+                          aria-label={
+                            isArBoard
+                              ? `لون السهم: ${meta.labelAr}`
+                              : `Arrow color: ${meta.labelEn}`
+                          }
+                          aria-pressed={isSelectedColor}
+                          onClick={() => setSelectedArrowColor(c)}
+                          className={`cm-press w-4 h-4 rounded-full border-2 shrink-0 ${
+                            isSelectedColor
+                              ? 'scale-110 border-[var(--cm-text)] ring-1 ring-offset-1 ring-[var(--cm-accent)]'
+                              : 'border-white/70 dark:border-black/40 opacity-75 hover:opacity-100'
+                          }`}
+                          style={{ backgroundColor: meta.hex }}
+                        />
+                      );
+                    })}
+                  </div>
+                )}
               </>
             )}
           </div>
 
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1 shrink-0">
             {allowUserArrows && (
               <button
                 type="button"
                 data-testid="clear-user-arrows-btn"
                 disabled={!hasAnyUserAnnotations}
                 onClick={clearAllUserAnnotations}
-                className="cm-press inline-flex items-center gap-1 px-2 py-1 rounded-md font-semibold border border-[var(--cm-border-strong)] bg-[var(--cm-surface)] text-[var(--cm-text)] hover:bg-[var(--cm-surface-hover)] disabled:opacity-40 whitespace-nowrap"
+                aria-label={isArBoard ? 'مسح الرسم' : 'Clear marks'}
+                title={isArBoard ? 'مسح الرسم' : 'Clear marks'}
+                className="cm-press inline-flex items-center gap-1 px-1.5 sm:px-2 py-0.5 rounded-md font-semibold border border-[var(--cm-border-strong)] bg-[var(--cm-surface)] text-[var(--cm-text)] hover:bg-[var(--cm-surface-hover)] disabled:opacity-40 whitespace-nowrap"
               >
                 <Eraser className="w-3 h-3 shrink-0" />
-                <span>
+                <span className={drawMode ? 'hidden sm:inline' : ''}>
                   {isArBoard ? 'مسح الرسم' : 'Clear Marks'}
-                  {hasAnyUserAnnotations
-                    ? ` (${userArrows.length + userColoredSquaresCount})`
-                    : ''}
                 </span>
+                {hasAnyUserAnnotations && (
+                  <span className="font-mono tabular-nums">
+                    ({userArrows.length + userColoredSquaresCount})
+                  </span>
+                )}
               </button>
             )}
 
@@ -1525,7 +1523,7 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
                   : 'Mute move sounds'
               }
               onClick={toggleSoundMuted}
-              className={`cm-press inline-flex items-center gap-1 px-2 py-1 rounded-md font-semibold border whitespace-nowrap ${
+              className={`cm-press inline-flex items-center gap-1 px-1.5 sm:px-2 py-0.5 rounded-md font-semibold border whitespace-nowrap ${
                 soundMuted
                   ? 'border-[var(--cm-border-strong)] bg-[var(--cm-surface)] text-[var(--cm-text-muted)]'
                   : 'border-[var(--cm-border-strong)] bg-[var(--cm-surface)] text-[var(--cm-text)] hover:bg-[var(--cm-surface-hover)]'
@@ -1545,7 +1543,7 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
               ) : (
                 <Volume2 className="w-3.5 h-3.5 shrink-0" />
               )}
-              <span>
+              <span className={drawMode ? 'hidden sm:inline' : ''}>
                 {soundMuted
                   ? isArBoard
                     ? 'مكتوم'

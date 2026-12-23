@@ -1,5 +1,5 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { Chess, Square } from 'chess.js';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Chess } from 'chess.js';
 import {
   AlertTriangle,
   BarChart3,
@@ -41,6 +41,22 @@ import { BoardArrow, ChessBoard } from './ChessBoard';
 import { EvaluationBar } from './EvaluationBar';
 import { InlineExplorerPanel, useInlineExplorer } from './InlineExplorerPanel';
 import { playChessMoveSound, triggerChessHaptic } from '../utils/chessSound';
+import { puzzleEvalStockfishService } from '../services/stockfishEngine';
+import {
+  computeTerminalPuzzleEval,
+  evaluateUserPuzzleMove,
+  executePendingComputerReply,
+  formatPuzzleBeforeEvalWhitePerspective,
+  formatWinDiffPercentLabel,
+  isPendingReplyValidForState,
+  PendingComputerReply,
+  PuzzleLiveEval,
+  resolveDisplayedNormalPuzzleEval,
+  shouldAcceptPuzzleEvalResult,
+} from '../utils/puzzleTrainerState';
+
+const NORMAL_PUZZLE_EVAL_MAX_DEPTH = 16;
+const NORMAL_PUZZLE_EVAL_MAX_TIME_MS = 3500;
 
 interface PuzzlesTrainerViewProps {
   puzzles: TrainingPuzzle[];
@@ -87,6 +103,7 @@ export const PuzzlesTrainerView: React.FC<PuzzlesTrainerViewProps> = ({
   const [onlyDueSrs, setOnlyDueSrs] = useState<boolean>(false);
   const [isStatsOpen, setIsStatsOpen] = useState<boolean>(false);
   const [isFiltersOpen, setIsFiltersOpen] = useState<boolean>(false);
+  const [isMobileDetailsOpen, setIsMobileDetailsOpen] = useState<boolean>(false);
 
   useEffect(() => {
     setFilterTheme(initialFilterTheme);
@@ -150,16 +167,8 @@ export const PuzzlesTrainerView: React.FC<PuzzlesTrainerViewProps> = ({
 
   const [currentIndex, setCurrentIndex] = useState<number>(0);
 
-  useEffect(() => {
-    if (customSessionPuzzles && customSessionPuzzles.length > 0) {
-      setCurrentIndex(0);
-    }
-  }, [customSessionPuzzles]);
-
-  const currentPuzzle: TrainingPuzzle | null =
-    activePuzzleList[currentIndex] || activePuzzleList[0] || null;
-
-  // Interactive multi-move state
+  // Interactive multi-move state keyed by puzzleId to prevent 1-frame stale FEN on switch
+  const [boardPuzzleId, setBoardPuzzleId] = useState<string | null>(null);
   const [boardFen, setBoardFen] = useState<string>('');
   const [stepInLine, setStepInLine] = useState<number>(0);
   const [madeWrongTry, setMadeWrongTry] = useState<boolean>(false);
@@ -171,9 +180,49 @@ export const PuzzlesTrainerView: React.FC<PuzzlesTrainerViewProps> = ({
   const [status, setStatus] = useState<'playing' | 'wrong_try' | 'solved' | 'revealed'>('playing');
   const [startTimeMs, setStartTimeMs] = useState<number>(Date.now());
   const [lastMoveUci, setLastMoveUci] = useState<string | undefined>(undefined);
+  const [pendingComputerReply, setPendingComputerReply] =
+    useState<PendingComputerReply | null>(null);
+  const [liveEval, setLiveEval] = useState<PuzzleLiveEval | null>(null);
+  const [isNormalEvalSearching, setIsNormalEvalSearching] =
+    useState<boolean>(false);
+  const [evalResetToken, setEvalResetToken] = useState<number>(0);
+
+  const evalRequestIdRef = useRef<number>(0);
+  const lastEvaluatedPuzzleIdRef = useRef<string | null>(null);
+  const lastResetTokenRef = useRef<number>(0);
+  const pendingReplyRef = useRef<PendingComputerReply | null>(null);
+  pendingReplyRef.current = pendingComputerReply;
+  const prevExplorerActiveRef = useRef<boolean>(false);
 
   useEffect(() => {
-    if (!currentPuzzle) return;
+    if (customSessionPuzzles && customSessionPuzzles.length > 0) {
+      evalRequestIdRef.current++;
+      puzzleEvalStockfishService.stop();
+      setPendingComputerReply(null);
+      setLiveEval(null);
+      setIsNormalEvalSearching(false);
+      setEvalResetToken((t) => t + 1);
+      setCurrentIndex(0);
+    }
+  }, [customSessionPuzzles]);
+
+  const currentPuzzle: TrainingPuzzle | null =
+    activePuzzleList[currentIndex] || activePuzzleList[0] || null;
+
+  useEffect(() => {
+    evalRequestIdRef.current++;
+    puzzleEvalStockfishService.stop();
+    setPendingComputerReply(null);
+    setLiveEval(null);
+    setIsNormalEvalSearching(false);
+    if (!currentPuzzle) {
+      setBoardPuzzleId(null);
+      setBoardFen('');
+      setStepInLine(0);
+      setLastMoveUci(undefined);
+      return;
+    }
+    setBoardPuzzleId(currentPuzzle.id);
     setBoardFen(currentPuzzle.fen);
     setStepInLine(0);
     setMadeWrongTry(false);
@@ -184,7 +233,14 @@ export const PuzzlesTrainerView: React.FC<PuzzlesTrainerViewProps> = ({
     setLastMoveUci(undefined);
   }, [currentPuzzle?.id]);
 
-  const effectivePuzzleFen = boardFen || currentPuzzle?.fen || new Chess().fen();
+  const isBoardSynced =
+    currentPuzzle !== null && boardPuzzleId === currentPuzzle.id;
+  const effectivePuzzleFen =
+    isBoardSynced && boardFen
+      ? boardFen
+      : currentPuzzle?.fen || new Chess().fen();
+  const effectiveLastMoveUci = isBoardSynced ? lastMoveUci : undefined;
+  const effectiveStepInLine = isBoardSynced ? stepInLine : 0;
 
   // In-place Inline Explorer controller on the Puzzle board
   const inlineExplorer = useInlineExplorer({
@@ -193,6 +249,180 @@ export const PuzzlesTrainerView: React.FC<PuzzlesTrainerViewProps> = ({
     isBatchAnalyzing,
     defaultDepth: 15,
   });
+
+  const activeEvalTargetRef = useRef<{
+    puzzleId: string | null;
+    fen: string;
+    isExplorerActive: boolean;
+  }>({
+    puzzleId: currentPuzzle?.id ?? null,
+    fen: effectivePuzzleFen,
+    isExplorerActive: inlineExplorer.isActive,
+  });
+  activeEvalTargetRef.current = {
+    puzzleId: currentPuzzle?.id ?? null,
+    fen: effectivePuzzleFen,
+    isExplorerActive: inlineExplorer.isActive,
+  };
+
+  const canStepForwardReply = isPendingReplyValidForState(
+    pendingComputerReply,
+    currentPuzzle?.id ?? null,
+    effectivePuzzleFen,
+    inlineExplorer.isActive
+  );
+
+  // Clear pending reply whenever entering or exiting Explorer Mode so stale replies never survive
+  useEffect(() => {
+    const wasActive = prevExplorerActiveRef.current;
+    prevExplorerActiveRef.current = inlineExplorer.isActive;
+    if (wasActive === inlineExplorer.isActive) return;
+
+    const queued = pendingReplyRef.current;
+    if (!wasActive && inlineExplorer.isActive && queued) {
+      // Explorer already captured effectivePuzzleFen (post-user-move); restore normal board to user's turn
+      setBoardPuzzleId(queued.puzzleId);
+      setBoardFen(queued.previousUserTurnFen);
+      setStepInLine(queued.previousUserStepIndex);
+      setLastMoveUci(queued.previousLastMoveUci);
+    }
+    setPendingComputerReply(null);
+  }, [inlineExplorer.isActive]);
+
+  // Live Stockfish MultiPV=1 evaluation in normal puzzle mode (outside Explorer Mode)
+  useEffect(() => {
+    const reqId = ++evalRequestIdRef.current;
+    setLiveEval(null);
+
+    if (!currentPuzzle || inlineExplorer.isActive || isBatchAnalyzing) {
+      setIsNormalEvalSearching(false);
+      puzzleEvalStockfishService.terminate();
+      return;
+    }
+
+    const terminal = computeTerminalPuzzleEval(effectivePuzzleFen);
+    if (terminal.isTerminal) {
+      puzzleEvalStockfishService.stop();
+      setLiveEval({
+        puzzleId: currentPuzzle.id,
+        fen: effectivePuzzleFen,
+        whiteCp: terminal.whiteCp,
+        whiteMate: terminal.whiteMate,
+        depth: 0,
+      });
+      setIsNormalEvalSearching(false);
+      return;
+    }
+
+    let cancelled = false;
+    const targetPuzzleId = currentPuzzle.id;
+    const targetFen = effectivePuzzleFen;
+    const shouldClearHash =
+      lastEvaluatedPuzzleIdRef.current !== targetPuzzleId ||
+      lastResetTokenRef.current !== evalResetToken;
+    lastEvaluatedPuzzleIdRef.current = targetPuzzleId;
+    lastResetTokenRef.current = evalResetToken;
+
+    setIsNormalEvalSearching(true);
+    puzzleEvalStockfishService.stop();
+
+    const runSearch = async () => {
+      const MAX_RETRIES = 1;
+      for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
+        if (cancelled || reqId !== evalRequestIdRef.current) return;
+        try {
+          const finalLines =
+            await puzzleEvalStockfishService.analyzePositionMultiPv3(
+              targetFen,
+              NORMAL_PUZZLE_EVAL_MAX_DEPTH,
+              (partialLines, infoDepth) => {
+                const top = partialLines[0];
+                if (
+                  !top ||
+                  !shouldAcceptPuzzleEvalResult({
+                    requestId: reqId,
+                    activeRequestId: evalRequestIdRef.current,
+                    resultFen: targetFen,
+                    currentFen: activeEvalTargetRef.current.fen,
+                    resultPuzzleId: targetPuzzleId,
+                    currentPuzzleId: activeEvalTargetRef.current.puzzleId,
+                    isExplorerActive:
+                      activeEvalTargetRef.current.isExplorerActive,
+                    isCancelled: cancelled,
+                  })
+                ) {
+                  return;
+                }
+                setLiveEval({
+                  puzzleId: targetPuzzleId,
+                  fen: targetFen,
+                  whiteCp: top.cp ?? 0,
+                  whiteMate: top.mate ?? null,
+                  depth: infoDepth,
+                });
+              },
+              {
+                clearHash: shouldClearHash && attempt === 0,
+                maxTimeMs: NORMAL_PUZZLE_EVAL_MAX_TIME_MS,
+              }
+            );
+          if (
+            !shouldAcceptPuzzleEvalResult({
+              requestId: reqId,
+              activeRequestId: evalRequestIdRef.current,
+              resultFen: targetFen,
+              currentFen: activeEvalTargetRef.current.fen,
+              resultPuzzleId: targetPuzzleId,
+              currentPuzzleId: activeEvalTargetRef.current.puzzleId,
+              isExplorerActive: activeEvalTargetRef.current.isExplorerActive,
+              isCancelled: cancelled,
+            })
+          ) {
+            return;
+          }
+          const topFinal = finalLines[0];
+          if (topFinal) {
+            setLiveEval({
+              puzzleId: targetPuzzleId,
+              fen: targetFen,
+              whiteCp: topFinal.cp ?? 0,
+              whiteMate: topFinal.mate ?? null,
+              depth: NORMAL_PUZZLE_EVAL_MAX_DEPTH,
+            });
+          }
+          setIsNormalEvalSearching(false);
+          return;
+        } catch {
+          if (cancelled || reqId !== evalRequestIdRef.current) return;
+          if (attempt < MAX_RETRIES) {
+            puzzleEvalStockfishService.terminate();
+            continue;
+          }
+          setIsNormalEvalSearching(false);
+        }
+      }
+    };
+
+    void runSearch();
+
+    return () => {
+      cancelled = true;
+      evalRequestIdRef.current++;
+      puzzleEvalStockfishService.stop();
+    };
+  }, [
+    currentPuzzle?.id,
+    effectivePuzzleFen,
+    inlineExplorer.isActive,
+    isBatchAnalyzing,
+    evalResetToken,
+  ]);
+
+  useEffect(() => {
+    return () => {
+      puzzleEvalStockfishService.terminate();
+    };
+  }, []);
 
   // SRS Statistics
   const srsStats = useMemo(() => {
@@ -246,106 +476,148 @@ export const PuzzlesTrainerView: React.FC<PuzzlesTrainerViewProps> = ({
       return;
     }
 
+    if (canStepForwardReply) {
+      return;
+    }
+
     if (status === 'solved' || status === 'revealed') {
       inlineExplorer.startAtPosition(effectivePuzzleFen, uci);
       return;
     }
 
-    const expectedUci =
-      currentPuzzle.solutionLineUci[stepInLine] || currentPuzzle.bestMoveUci;
+    const moveOutcome = evaluateUserPuzzleMove({
+      puzzle: currentPuzzle,
+      currentFen: effectivePuzzleFen,
+      stepInLine: effectiveStepInLine,
+      previousLastMoveUci: effectiveLastMoveUci,
+      playedUci: uci,
+    });
 
-    const isAcceptedAtFirstStep =
-      stepInLine === 0 &&
-      (uci === expectedUci ||
-        currentPuzzle.alternativeGoodMovesUci.includes(uci));
-    const isExactMatch = uci === expectedUci;
+    if (moveOutcome.kind === 'awaiting_forward') {
+      setBoardPuzzleId(currentPuzzle.id);
+      setBoardFen(moveOutcome.nextFen);
+      setLastMoveUci(moveOutcome.lastMoveUci);
+      setLastWrongMove(null);
+      setStatus('playing');
+      setPendingComputerReply(moveOutcome.pendingReply);
+      triggerChessHaptic('success');
+      return;
+    }
 
-    if (isAcceptedAtFirstStep || isExactMatch) {
-      try {
-        const chess = new Chess(effectivePuzzleFen);
-        const from = uci.slice(0, 2) as Square;
-        const to = uci.slice(2, 4) as Square;
-        const promotion = uci.length > 4 ? uci[4].toLowerCase() : undefined;
-        chess.move({ from, to, promotion });
-        const nextFen = chess.fen();
-        setBoardFen(nextFen);
-        setLastMoveUci(uci);
-        setLastWrongMove(null);
-        triggerChessHaptic('success');
+    if (moveOutcome.kind === 'solved') {
+      setBoardPuzzleId(currentPuzzle.id);
+      setBoardFen(moveOutcome.nextFen);
+      setLastMoveUci(moveOutcome.lastMoveUci);
+      setLastWrongMove(null);
+      setPendingComputerReply(null);
+      setStatus('solved');
+      triggerChessHaptic('success');
+      onAttemptCompleted(
+        currentPuzzle,
+        !madeWrongTry,
+        Date.now() - startTimeMs
+      );
+      return;
+    }
 
-        const nextStep = stepInLine + 1;
-        if (
-          nextStep < currentPuzzle.solutionLineUci.length &&
-          nextStep < 5 &&
-          uci === expectedUci
-        ) {
-          setStatus('playing');
-          const engineReplyUci = currentPuzzle.solutionLineUci[nextStep];
-          setTimeout(() => {
-            try {
-              const replyChess = new Chess(nextFen);
-              const rFrom = engineReplyUci.slice(0, 2) as Square;
-              const rTo = engineReplyUci.slice(2, 4) as Square;
-              const rPromo =
-                engineReplyUci.length > 4
-                  ? engineReplyUci[4].toLowerCase()
-                  : undefined;
-              const moved = replyChess.move({
-                from: rFrom,
-                to: rTo,
-                promotion: rPromo,
-              });
-              if (moved && nextStep + 1 < currentPuzzle.solutionLineUci.length) {
-                playChessMoveSound({
-                  san: moved.san,
-                  isCapture: Boolean(moved.captured),
-                  isCastle:
-                    moved.flags.includes('k') || moved.flags.includes('q'),
-                  isCheck: replyChess.inCheck(),
-                  isGameOver: replyChess.isGameOver(),
-                });
-                setBoardFen(replyChess.fen());
-                setLastMoveUci(engineReplyUci);
-                setStepInLine(nextStep + 1);
-              } else {
-                setStatus('solved');
-                onAttemptCompleted(
-                  currentPuzzle,
-                  !madeWrongTry,
-                  Date.now() - startTimeMs
-                );
-              }
-            } catch {
-              setStatus('solved');
-              onAttemptCompleted(
-                currentPuzzle,
-                !madeWrongTry,
-                Date.now() - startTimeMs
-              );
-            }
-          }, 260);
-        } else {
-          setStatus('solved');
-          onAttemptCompleted(
-            currentPuzzle,
-            !madeWrongTry,
-            Date.now() - startTimeMs
-          );
-        }
-      } catch {
-        // invalid
-      }
-    } else {
-      // Wrong attempt: normal puzzle behavior + instant option to explore why that move fails
-      setMadeWrongTry(true);
-      setLastWrongMove({ uci, san });
-      setShowHint(true);
-      setStatus('wrong_try');
+    // Wrong attempt: normal puzzle behavior + instant option to explore why that move fails
+    setMadeWrongTry(true);
+    setLastWrongMove({ uci, san });
+    setShowHint(true);
+    setStatus('wrong_try');
+  };
+
+  const handleStepForwardComputerReply = () => {
+    const replyOutcome = executePendingComputerReply({
+      pendingReply: pendingComputerReply,
+      currentPuzzle,
+      currentFen: effectivePuzzleFen,
+      isExplorerActive: inlineExplorer.isActive,
+    });
+    setPendingComputerReply(null);
+
+    if (!replyOutcome.applied || !currentPuzzle) {
+      return;
+    }
+
+    playChessMoveSound(replyOutcome.moveInfo);
+    setBoardPuzzleId(currentPuzzle.id);
+    setBoardFen(replyOutcome.nextFen);
+    setLastMoveUci(replyOutcome.lastMoveUci);
+    setStepInLine(replyOutcome.nextStepInLine);
+
+    if (replyOutcome.completedPuzzle) {
+      setStatus('solved');
+      onAttemptCompleted(
+        currentPuzzle,
+        !madeWrongTry,
+        Date.now() - startTimeMs
+      );
+    }
+  };
+
+  const handleRetryPuzzle = () => {
+    if (!currentPuzzle) return;
+    evalRequestIdRef.current++;
+    puzzleEvalStockfishService.stop();
+    setPendingComputerReply(null);
+    setLiveEval(null);
+    setIsNormalEvalSearching(false);
+    inlineExplorer.exitExplorer();
+    setBoardPuzzleId(currentPuzzle.id);
+    setBoardFen(currentPuzzle.fen);
+    setStepInLine(0);
+    setLastWrongMove(null);
+    setShowHint(false);
+    setStatus('playing');
+    setLastMoveUci(undefined);
+    setEvalResetToken((t) => t + 1);
+  };
+
+  const handleNavigatePuzzle = (targetIndex: number) => {
+    evalRequestIdRef.current++;
+    puzzleEvalStockfishService.stop();
+    setPendingComputerReply(null);
+    setLiveEval(null);
+    setIsNormalEvalSearching(false);
+    setEvalResetToken((t) => t + 1);
+    if (currentPuzzle && targetIndex === currentIndex) {
+      inlineExplorer.exitExplorer();
+      setBoardPuzzleId(currentPuzzle.id);
+      setBoardFen(currentPuzzle.fen);
+      setStepInLine(0);
+      setMadeWrongTry(false);
+      setLastWrongMove(null);
+      setShowHint(false);
+      setStatus('playing');
+      setStartTimeMs(Date.now());
+      setLastMoveUci(undefined);
+    }
+    setCurrentIndex(targetIndex);
+  };
+
+  const resetForFilterChange = () => {
+    evalRequestIdRef.current++;
+    puzzleEvalStockfishService.stop();
+    setPendingComputerReply(null);
+    setLiveEval(null);
+    setIsNormalEvalSearching(false);
+    setEvalResetToken((t) => t + 1);
+    setCurrentIndex(0);
+    if (currentPuzzle) {
+      setBoardPuzzleId(currentPuzzle.id);
+      setBoardFen(currentPuzzle.fen);
+      setStepInLine(0);
+      setLastWrongMove(null);
+      setShowHint(false);
+      setStatus('playing');
+      setLastMoveUci(undefined);
     }
   };
 
   const handleRevealSolution = () => {
     if (!currentPuzzle || status === 'solved' || status === 'revealed') return;
+    setPendingComputerReply(null);
     setMadeWrongTry(true);
     setStatus('revealed');
     onAttemptCompleted(currentPuzzle, false, Date.now() - startTimeMs);
@@ -393,7 +665,9 @@ export const PuzzlesTrainerView: React.FC<PuzzlesTrainerViewProps> = ({
   };
 
   const expectedCurrentUci =
-    currentPuzzle?.solutionLineUci[stepInLine] || currentPuzzle?.bestMoveUci || '';
+    currentPuzzle?.solutionLineUci[effectiveStepInLine] ||
+    currentPuzzle?.bestMoveUci ||
+    '';
   const hintSquare =
     showHint && !inlineExplorer.isActive && expectedCurrentUci.length >= 2
       ? [expectedCurrentUci.slice(0, 2)]
@@ -422,29 +696,18 @@ export const PuzzlesTrainerView: React.FC<PuzzlesTrainerViewProps> = ({
     return arr;
   }, [currentPuzzle, status]);
 
-  const { baseEvalWhiteCp, baseEvalWhiteMate } = useMemo(() => {
-    try {
-      const checkPos = new Chess(effectivePuzzleFen);
-      if (checkPos.isCheckmate()) {
-        const whiteMated = checkPos.turn() === 'w';
-        return {
-          baseEvalWhiteCp: whiteMated ? -10000 : 10000,
-          baseEvalWhiteMate: whiteMated ? -1 : 1,
-        };
-      }
-    } catch {
-      // ignore invalid fen
-    }
-    return {
-      baseEvalWhiteCp: currentPuzzle
-        ? currentPuzzle.cpBefore * (currentPuzzle.userColor === 'white' ? 1 : -1)
-        : 0,
-      baseEvalWhiteMate: null as number | null,
-    };
-  }, [effectivePuzzleFen, currentPuzzle]);
+  const { whiteCp: normalEvalWhiteCp, whiteMate: normalEvalWhiteMate } = useMemo(
+    () =>
+      resolveDisplayedNormalPuzzleEval({
+        currentPuzzleId: currentPuzzle?.id ?? null,
+        currentFen: effectivePuzzleFen,
+        liveEval,
+      }),
+    [currentPuzzle?.id, effectivePuzzleFen, liveEval]
+  );
 
   return (
-    <div className="flex-1 min-h-0 flex flex-col gap-2.5 lg:overflow-hidden">
+    <div className="flex-1 min-h-0 flex flex-col gap-1.5 sm:gap-2.5 lg:overflow-hidden">
       {/* Active Custom Session Banner when launched from a Training Plan recommendation */}
       {isCustomSessionActive && (
         <div
@@ -504,7 +767,7 @@ export const PuzzlesTrainerView: React.FC<PuzzlesTrainerViewProps> = ({
           data-testid="tactics-stats-toggle"
           aria-expanded={isStatsOpen}
           onClick={() => setIsStatsOpen((prev) => !prev)}
-          className="w-full px-3 py-2.5 flex items-center justify-between gap-2 bg-[var(--cm-surface-alt)]/70 hover:bg-[var(--cm-surface-hover)] text-[var(--cm-text)] transition-colors"
+          className="w-full px-2.5 sm:px-3 py-1.5 sm:py-2 flex items-center justify-between gap-2 bg-[var(--cm-surface-alt)]/70 hover:bg-[var(--cm-surface-hover)] text-[var(--cm-text)] transition-colors"
         >
           <div className="flex items-center gap-2 min-w-0">
             <BarChart3 className="w-3.5 h-3.5 text-[var(--cm-accent)] shrink-0" />
@@ -692,7 +955,7 @@ export const PuzzlesTrainerView: React.FC<PuzzlesTrainerViewProps> = ({
                 data-testid="puzzle-filters-toggle"
                 aria-expanded={isFiltersOpen}
                 onClick={() => setIsFiltersOpen((prev) => !prev)}
-                className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 bg-[var(--cm-surface-alt)]/70 hover:bg-[var(--cm-surface-hover)] text-[var(--cm-text)] transition-colors"
+                className="w-full px-2.5 sm:px-3.5 py-1.5 sm:py-2 flex items-center justify-between gap-2 bg-[var(--cm-surface-alt)]/70 hover:bg-[var(--cm-surface-hover)] text-[var(--cm-text)] transition-colors"
               >
                 <div className="flex items-center gap-2 min-w-0">
                   <Filter className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" />
@@ -722,7 +985,7 @@ export const PuzzlesTrainerView: React.FC<PuzzlesTrainerViewProps> = ({
                   value={filterTheme}
                   onChange={(e) => {
                     setFilterTheme(e.target.value);
-                    setCurrentIndex(0);
+                    resetForFilterChange();
                   }}
                   className="w-full px-2.5 py-1.5 rounded border border-[var(--cm-border-strong)] bg-[var(--cm-surface)] text-[var(--cm-text)]"
                 >
@@ -745,7 +1008,7 @@ export const PuzzlesTrainerView: React.FC<PuzzlesTrainerViewProps> = ({
                   value={filterPhase}
                   onChange={(e) => {
                     setFilterPhase(e.target.value);
-                    setCurrentIndex(0);
+                    resetForFilterChange();
                   }}
                   className="w-full px-2.5 py-1.5 rounded border border-[var(--cm-border-strong)] bg-[var(--cm-surface)] text-[var(--cm-text)]"
                 >
@@ -768,7 +1031,7 @@ export const PuzzlesTrainerView: React.FC<PuzzlesTrainerViewProps> = ({
                   value={filterDifficulty}
                   onChange={(e) => {
                     setFilterDifficulty(e.target.value);
-                    setCurrentIndex(0);
+                    resetForFilterChange();
                   }}
                   className="w-full px-2.5 py-1.5 rounded border border-[var(--cm-border-strong)] bg-[var(--cm-surface)] text-[var(--cm-text)]"
                 >
@@ -791,7 +1054,7 @@ export const PuzzlesTrainerView: React.FC<PuzzlesTrainerViewProps> = ({
                   value={filterOpening}
                   onChange={(e) => {
                     setFilterOpening(e.target.value);
-                    setCurrentIndex(0);
+                    resetForFilterChange();
                   }}
                   className="w-full px-2.5 py-1.5 rounded border border-[var(--cm-border-strong)] bg-[var(--cm-surface)] text-[var(--cm-text)]"
                 >
@@ -809,7 +1072,7 @@ export const PuzzlesTrainerView: React.FC<PuzzlesTrainerViewProps> = ({
                   type="button"
                   onClick={() => {
                     setOnlyDueSrs((v) => !v);
-                    setCurrentIndex(0);
+                    resetForFilterChange();
                   }}
                   className={`cm-press w-full py-1.5 px-3 rounded border font-semibold whitespace-nowrap ${
                     onlyDueSrs
@@ -839,14 +1102,14 @@ export const PuzzlesTrainerView: React.FC<PuzzlesTrainerViewProps> = ({
             : 'No puzzles match the current filters. Try selecting "All Themes" or analyze more games.'}
         </div>
       ) : (
-        <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12 gap-4 lg:gap-5 items-start lg:items-stretch lg:overflow-hidden">
-          {/* Interactive Board + Compact Info Strip Above + Reachable Controls Directly Beneath */}
-          <div className="lg:col-span-6 flex flex-col items-center justify-center min-h-0 lg:overflow-hidden">
-            <div className="w-full max-w-[490px] lg:max-w-[min(100%,440px,calc(100vh-22rem))] space-y-1.5">
+        <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12 gap-2 sm:gap-4 lg:gap-5 items-start lg:items-stretch lg:overflow-hidden">
+          {/* Interactive Board + Compact Info Strip Above + Live Feedback & 2-Row Controls Directly Beneath */}
+          <div className="lg:col-span-6 flex flex-col items-center justify-start min-h-0 lg:overflow-y-auto">
+            <div className="w-full max-w-[490px] lg:max-w-[min(100%,440px,calc(100vh-24rem))] space-y-1 sm:space-y-1.5">
               {/* Compact Info Strip Directly Above the Board */}
               <div
                 data-testid="puzzle-board-info-strip"
-                className="flex items-center justify-between gap-1.5 px-2 py-1.5 rounded-lg border border-[var(--cm-border-strong)] bg-[var(--cm-surface)] text-[11px] sm:text-xs shadow-xs"
+                className="flex items-center justify-between gap-1.5 px-2 py-1 sm:py-1.5 rounded-lg border border-[var(--cm-border-strong)] bg-[var(--cm-surface)] text-[11px] sm:text-xs shadow-xs"
               >
                 <div className="flex items-center gap-1.5 min-w-0">
                   <span
@@ -869,7 +1132,11 @@ export const PuzzlesTrainerView: React.FC<PuzzlesTrainerViewProps> = ({
                       ? `تمرين #${currentIndex + 1} من ${activePuzzleList.length}`
                       : `Puzzle #${currentIndex + 1} of ${activePuzzleList.length}`}{' '}
                     •{' '}
-                    {currentPuzzle.userColor === 'white'
+                    {canStepForwardReply
+                      ? isAr
+                        ? 'بانتظار رد الكمبيوتر'
+                        : 'Awaiting computer reply'
+                      : currentPuzzle.userColor === 'white'
                       ? isAr
                         ? 'دورك بالأبيض'
                         : 'Your turn as White'
@@ -889,7 +1156,7 @@ export const PuzzlesTrainerView: React.FC<PuzzlesTrainerViewProps> = ({
                       inlineExplorer.startAtPosition(effectivePuzzleFen);
                     }
                   }}
-                  className={`cm-press inline-flex items-center gap-1 px-2 py-1 rounded-md border text-[11px] font-bold whitespace-nowrap shrink-0 ${
+                  className={`cm-press inline-flex items-center gap-1 px-2 py-0.5 sm:py-1 rounded-md border text-[11px] font-bold whitespace-nowrap shrink-0 ${
                     inlineExplorer.isActive
                       ? 'bg-[var(--accent)] text-[var(--accent-text)] border-[var(--accent)]'
                       : 'bg-[var(--accent-soft)] text-[var(--accent)] border-[var(--accent-border)] hover:opacity-90'
@@ -915,13 +1182,13 @@ export const PuzzlesTrainerView: React.FC<PuzzlesTrainerViewProps> = ({
                     : effectivePuzzleFen
                 }
                 orientation={currentPuzzle.userColor}
-                interactive={true}
+                interactive={inlineExplorer.isActive || !canStepForwardReply}
                 language={language}
                 onMove={handleUserMove}
                 lastMoveUci={
                   inlineExplorer.isActive
                     ? inlineExplorer.lastMoveUci
-                    : lastMoveUci
+                    : effectiveLastMoveUci
                 }
                 highlightSquares={hintSquare}
                 arrows={
@@ -940,28 +1207,268 @@ export const PuzzlesTrainerView: React.FC<PuzzlesTrainerViewProps> = ({
                     whiteCp={
                       inlineExplorer.isActive
                         ? inlineExplorer.evalWhiteCp
-                        : baseEvalWhiteCp
+                        : normalEvalWhiteCp
                     }
                     whiteMate={
                       inlineExplorer.isActive
                         ? inlineExplorer.evalWhiteMate
-                        : baseEvalWhiteMate
+                        : normalEvalWhiteMate
                     }
                     orientation={currentPuzzle.userColor}
                     isSearching={
-                      inlineExplorer.isActive && inlineExplorer.isSearching
+                      inlineExplorer.isActive
+                        ? inlineExplorer.isSearching
+                        : isNormalEvalSearching
                     }
                     language={language}
                   />
                 }
               />
 
-              {/* Reachable Explorer History Controls directly beneath the Puzzle Board */}
+              {/* Compact Live Move Feedback Directly Beneath the Board (renders ZERO height when idle) */}
+              {!inlineExplorer.isActive &&
+                (canStepForwardReply ? (
+                  <div
+                    data-testid="puzzle-live-feedback"
+                    role="status"
+                    className="cm-panel-slide px-2.5 py-1 rounded-md border border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)] text-[11px] sm:text-xs font-semibold flex items-center gap-1.5"
+                  >
+                    <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                    <span className="min-w-0">
+                      {isAr
+                        ? 'نقلة صحيحة! اضغط «تقدم» لرؤية رد الكمبيوتر'
+                        : 'Good move! Press "Forward" for computer reply'}
+                    </span>
+                  </div>
+                ) : status === 'wrong_try' ? (
+                  <div
+                    data-testid="puzzle-live-feedback"
+                    role="alert"
+                    className="cm-panel-slide px-2.5 py-1.5 rounded-md bg-[#DC2626]/12 border border-[#DC2626]/30 text-[11px] sm:text-xs text-[#991B1B] dark:text-[#FCA5A5] space-y-1"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5">
+                      <div className="font-bold flex items-center gap-1 min-w-0">
+                        <XCircle className="w-3.5 h-3.5 shrink-0" />
+                        <span>
+                          {isAr ? (
+                            <>
+                              نقلة غير دقيقة
+                              {lastWrongMove ? (
+                                <>
+                                  {' '}
+                                  (
+                                  <span
+                                    dir="ltr"
+                                    style={{ unicodeBidi: 'isolate' }}
+                                    className="font-mono"
+                                  >
+                                    {lastWrongMove.san}
+                                  </span>
+                                  )
+                                </>
+                              ) : null}
+                              ! حاول مرة أخرى.
+                            </>
+                          ) : (
+                            <>
+                              Not quite
+                              {lastWrongMove ? (
+                                <>
+                                  {' '}
+                                  (
+                                  <span
+                                    dir="ltr"
+                                    style={{ unicodeBidi: 'isolate' }}
+                                    className="font-mono"
+                                  >
+                                    {lastWrongMove.san}
+                                  </span>
+                                  )
+                                </>
+                              ) : null}
+                              ! Try again.
+                            </>
+                          )}
+                        </span>
+                      </div>
+
+                      {showHint && expectedCurrentUci && (
+                        <div className="flex items-center gap-1 text-[#78350F] dark:text-[#FDE68A] font-semibold whitespace-nowrap">
+                          <Lightbulb className="w-3 h-3 shrink-0" />
+                          <span>
+                            {isAr ? (
+                              <>
+                                تلميح: المربع{' '}
+                                <strong
+                                  dir="ltr"
+                                  style={{ unicodeBidi: 'isolate' }}
+                                  className="font-mono uppercase"
+                                >
+                                  {expectedCurrentUci.slice(0, 2)}
+                                </strong>
+                              </>
+                            ) : (
+                              <>
+                                Hint: square{' '}
+                                <strong
+                                  dir="ltr"
+                                  style={{ unicodeBidi: 'isolate' }}
+                                  className="font-mono uppercase"
+                                >
+                                  {expectedCurrentUci.slice(0, 2)}
+                                </strong>
+                              </>
+                            )}
+                          </span>
+                        </div>
+                      )}
+                    </div>
+
+                    {lastWrongMove && (
+                      <button
+                        type="button"
+                        data-testid="puzzle-explore-wrong-move-btn"
+                        onClick={() =>
+                          inlineExplorer.startAtPosition(
+                            effectivePuzzleFen,
+                            lastWrongMove.uci
+                          )
+                        }
+                        className="cm-press inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-[var(--cm-accent)] text-[var(--cm-accent-fg)] hover:bg-[var(--cm-accent-hover)] text-[11px] font-bold"
+                      >
+                        <Sparkles className="w-3 h-3 shrink-0" />
+                        <span>
+                          {isAr ? (
+                            <>
+                              استكشف{' '}
+                              <span
+                                dir="ltr"
+                                style={{ unicodeBidi: 'isolate' }}
+                                className="font-mono"
+                              >
+                                {lastWrongMove.san}
+                              </span>{' '}
+                              بالمستكشف (لماذا هي خطأ؟)
+                            </>
+                          ) : (
+                            <>
+                              Explore{' '}
+                              <span
+                                dir="ltr"
+                                style={{ unicodeBidi: 'isolate' }}
+                                className="font-mono"
+                              >
+                                {lastWrongMove.san}
+                              </span>{' '}
+                              in Explorer (Why is it wrong?)
+                            </>
+                          )}
+                        </span>
+                      </button>
+                    )}
+                  </div>
+                ) : showHint && status === 'playing' && expectedCurrentUci ? (
+                  <div
+                    data-testid="puzzle-live-feedback"
+                    role="status"
+                    className="cm-panel-slide px-2.5 py-1 rounded-md bg-[#D97706]/12 border border-[#D97706]/30 text-[11px] sm:text-xs text-[#78350F] dark:text-[#FDE68A] font-semibold flex items-center gap-1.5"
+                  >
+                    <Lightbulb className="w-3.5 h-3.5 shrink-0" />
+                    <span className="min-w-0">
+                      {isAr ? (
+                        <>
+                          تلميح: حرّك القطعة في المربع{' '}
+                          <strong
+                            dir="ltr"
+                            style={{ unicodeBidi: 'isolate' }}
+                            className="font-mono uppercase"
+                          >
+                            {expectedCurrentUci.slice(0, 2)}
+                          </strong>{' '}
+                          (المظلل بالذهبي)
+                        </>
+                      ) : (
+                        <>
+                          Hint: Move the piece on square{' '}
+                          <strong
+                            dir="ltr"
+                            style={{ unicodeBidi: 'isolate' }}
+                            className="font-mono uppercase"
+                          >
+                            {expectedCurrentUci.slice(0, 2)}
+                          </strong>{' '}
+                          (highlighted in gold)
+                        </>
+                      )}
+                    </span>
+                  </div>
+                ) : status === 'solved' || status === 'revealed' ? (
+                  <div
+                    data-testid="puzzle-live-feedback"
+                    role="status"
+                    className={`cm-panel-slide px-2.5 py-1 rounded-md border text-[11px] sm:text-xs font-semibold flex items-center justify-between gap-2 ${
+                      status === 'solved'
+                        ? 'bg-[var(--cm-surface-alt)] border-[var(--cm-accent)] text-[var(--cm-text)]'
+                        : 'bg-[#D97706]/10 border-[#D97706]/35 text-[#78350F] dark:text-[#FDE68A]'
+                    }`}
+                  >
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      {status === 'solved' ? (
+                        <>
+                          <CheckCircle2 className="w-3.5 h-3.5 text-[var(--cm-accent)] shrink-0" />
+                          <span className="truncate">
+                            {(() => {
+                              const nextDays = madeWrongTry
+                                ? 1
+                                : currentPuzzle.intervalDays <= 1
+                                ? 3
+                                : 7;
+                              return isAr
+                                ? `أحسنت! حللتَ التمرين • المراجعة بعد ${formatDaysCount(nextDays, 'ar')}`
+                                : `Well done! Solved • Review in ${formatDaysCount(nextDays, 'en')}`;
+                            })()}
+                          </span>
+                        </>
+                      ) : (
+                        <>
+                          <HelpCircle className="w-3.5 h-3.5 shrink-0" />
+                          <span className="truncate">
+                            {isAr ? (
+                              <>
+                                تم عرض الحل • الأفضل:{' '}
+                                <span
+                                  dir="ltr"
+                                  style={{ unicodeBidi: 'isolate' }}
+                                  className="font-mono font-bold"
+                                >
+                                  {currentPuzzle.bestMoveSan}
+                                </span>
+                              </>
+                            ) : (
+                              <>
+                                Solution revealed • Best:{' '}
+                                <span
+                                  dir="ltr"
+                                  style={{ unicodeBidi: 'isolate' }}
+                                  className="font-mono font-bold"
+                                >
+                                  {currentPuzzle.bestMoveSan}
+                                </span>
+                              </>
+                            )}
+                          </span>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                ) : null)}
+
+              {/* Reachable Explorer History Controls directly beneath the Puzzle Board (Explorer Mode only) */}
               {inlineExplorer.isActive && (
                 <div
                   data-testid="puzzle-explorer-board-controls"
                   dir={isAr ? 'rtl' : 'ltr'}
-                  className="cm-panel-slide flex items-center justify-between gap-1.5 px-0.5 py-1 text-xs"
+                  className="cm-panel-slide flex items-center justify-between gap-1.5 px-0.5 py-0.5 text-xs"
                 >
                   <button
                     type="button"
@@ -969,7 +1476,7 @@ export const PuzzlesTrainerView: React.FC<PuzzlesTrainerViewProps> = ({
                     onClick={inlineExplorer.stepBack}
                     disabled={inlineExplorer.stepIndex === 0}
                     aria-label={isAr ? 'رجوع نقلة واحدة' : 'Step back one move'}
-                    className="cm-press inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-[var(--cm-border-strong)] bg-[var(--cm-surface-alt)] hover:bg-[var(--cm-surface-hover)] text-[var(--cm-text)] font-semibold disabled:opacity-40 whitespace-nowrap"
+                    className="cm-press inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-[var(--cm-border-strong)] bg-[var(--cm-surface-alt)] hover:bg-[var(--cm-surface-hover)] text-[var(--cm-text)] font-semibold disabled:opacity-40 whitespace-nowrap"
                   >
                     {isAr ? (
                       <ChevronRight className="w-3.5 h-3.5 shrink-0" />
@@ -982,7 +1489,7 @@ export const PuzzlesTrainerView: React.FC<PuzzlesTrainerViewProps> = ({
                   <span
                     dir="ltr"
                     data-testid="puzzle-explorer-move-counter"
-                    className="px-2.5 py-1 rounded-md border border-[var(--cm-border)] bg-[var(--cm-surface-alt)] font-mono font-bold text-xs text-[var(--cm-text)] tabular-nums whitespace-nowrap"
+                    className="px-2 py-0.5 rounded-md border border-[var(--cm-border)] bg-[var(--cm-surface-alt)] font-mono font-bold text-xs text-[var(--cm-text)] tabular-nums whitespace-nowrap"
                   >
                     {inlineExplorer.stepIndex} / {inlineExplorer.steps.length - 1}
                   </span>
@@ -995,7 +1502,7 @@ export const PuzzlesTrainerView: React.FC<PuzzlesTrainerViewProps> = ({
                       inlineExplorer.stepIndex >= inlineExplorer.steps.length - 1
                     }
                     aria-label={isAr ? 'تقدم نقلة واحدة' : 'Step forward one move'}
-                    className="cm-press inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-[var(--cm-border-strong)] bg-[var(--cm-surface-alt)] hover:bg-[var(--cm-surface-hover)] text-[var(--cm-text)] font-semibold disabled:opacity-40 whitespace-nowrap"
+                    className="cm-press inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-[var(--cm-border-strong)] bg-[var(--cm-surface-alt)] hover:bg-[var(--cm-surface-hover)] text-[var(--cm-text)] font-semibold disabled:opacity-40 whitespace-nowrap"
                   >
                     <span>{isAr ? 'تقدم' : 'Forward'}</span>
                     {isAr ? (
@@ -1015,7 +1522,7 @@ export const PuzzlesTrainerView: React.FC<PuzzlesTrainerViewProps> = ({
                         ? 'العودة لبداية التمرين في المستكشف'
                         : 'Reset explorer to puzzle start'
                     }
-                    className="cm-press inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-[var(--cm-border-strong)] bg-[var(--cm-surface-alt)] hover:bg-[var(--cm-surface-hover)] text-[var(--cm-text)] font-semibold disabled:opacity-40 whitespace-nowrap"
+                    className="cm-press inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-[var(--cm-border-strong)] bg-[var(--cm-surface-alt)] hover:bg-[var(--cm-surface-hover)] text-[var(--cm-text)] font-semibold disabled:opacity-40 whitespace-nowrap"
                   >
                     <RotateCcw className="w-3.5 h-3.5 shrink-0" />
                     <span>{isAr ? 'البداية' : 'Reset'}</span>
@@ -1023,32 +1530,67 @@ export const PuzzlesTrainerView: React.FC<PuzzlesTrainerViewProps> = ({
                 </div>
               )}
 
-              {/* Primary Puzzle Navigation & Helper Controls Directly Beneath the Board */}
+              {/* Primary Puzzle Navigation & Helper Controls (Strictly 2 Compact Rows including Forward) */}
               <div
                 data-testid="puzzle-primary-controls"
-                className="space-y-2 pt-0.5"
+                className="space-y-1.5"
               >
-                {/* Row 1 (Navigation): Previous + Prominent Next Puzzle */}
-                <div className="grid grid-cols-12 gap-2">
+                {/* Row 1: Previous + Forward (normal mode) + Next Puzzle */}
+                <div className="grid grid-cols-12 gap-1.5">
                   <button
                     type="button"
                     data-testid="puzzle-prev-btn"
                     onClick={() =>
-                      setCurrentIndex((i) =>
-                        i > 0 ? i - 1 : activePuzzleList.length - 1
+                      handleNavigatePuzzle(
+                        currentIndex > 0
+                          ? currentIndex - 1
+                          : activePuzzleList.length - 1
                       )
                     }
-                    className="cm-press col-span-5 inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-lg border border-[var(--cm-border-strong)] bg-[var(--cm-surface)] hover:bg-[var(--cm-surface-hover)] text-[var(--cm-text)] whitespace-nowrap"
+                    className={`cm-press inline-flex items-center justify-center gap-1 px-2 py-1.5 text-[11px] sm:text-xs font-semibold rounded-lg border border-[var(--cm-border-strong)] bg-[var(--cm-surface)] hover:bg-[var(--cm-surface-hover)] text-[var(--cm-text)] whitespace-nowrap ${
+                      inlineExplorer.isActive ? 'col-span-5' : 'col-span-3'
+                    }`}
                   >
                     <span>{isAr ? 'السابق' : 'Previous'}</span>
                   </button>
+
+                  {!inlineExplorer.isActive && (
+                    <button
+                      type="button"
+                      data-testid="puzzle-forward-btn"
+                      onClick={handleStepForwardComputerReply}
+                      disabled={!canStepForwardReply}
+                      aria-label={
+                        isAr
+                          ? 'تقدم لتنفيذ رد الكمبيوتر'
+                          : 'Forward to play computer reply'
+                      }
+                      className={`cm-press col-span-4 inline-flex items-center justify-center gap-1 px-2 py-1.5 text-[11px] sm:text-xs font-semibold rounded-lg border disabled:opacity-40 whitespace-nowrap ${
+                        canStepForwardReply
+                          ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)] hover:opacity-90'
+                          : 'border-[var(--cm-border-strong)] bg-[var(--cm-surface-alt)] hover:bg-[var(--cm-surface-hover)] text-[var(--cm-text)]'
+                      }`}
+                    >
+                      <span>{isAr ? 'تقدم' : 'Forward'}</span>
+                      {isAr ? (
+                        <ChevronLeft className="w-3.5 h-3.5 shrink-0" />
+                      ) : (
+                        <ChevronRight className="w-3.5 h-3.5 shrink-0" />
+                      )}
+                    </button>
+                  )}
+
                   <button
                     type="button"
                     data-testid="puzzle-next-btn"
                     onClick={() =>
-                      setCurrentIndex((i) => (i + 1) % activePuzzleList.length)
+                      handleNavigatePuzzle(
+                        (currentIndex + 1) % activePuzzleList.length
+                      )
                     }
-                    className="cm-press col-span-7 inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-bold rounded-lg bg-[var(--accent)] text-[var(--accent-text)] hover:opacity-90 whitespace-nowrap shadow-xs"
+                    className={`cm-press inline-flex items-center justify-center gap-1 px-2.5 py-1.5 text-[11px] sm:text-xs font-bold rounded-lg bg-[var(--accent)] text-[var(--accent-text)] hover:opacity-90 whitespace-nowrap shadow-xs ${
+                      inlineExplorer.isActive ? 'col-span-7' : 'col-span-5'
+                    }`}
                   >
                     <span>{isAr ? 'التمرين التالي' : 'Next Puzzle'}</span>
                     <SkipForward
@@ -1057,21 +1599,13 @@ export const PuzzlesTrainerView: React.FC<PuzzlesTrainerViewProps> = ({
                   </button>
                 </div>
 
-                {/* Row 2 (Helpers): Retry, Show Solution, Hint */}
-                <div className="grid grid-cols-3 gap-1.5 sm:gap-2">
+                {/* Row 2: Retry + Show Solution + Hint */}
+                <div className="grid grid-cols-3 gap-1.5">
                   <button
                     type="button"
                     data-testid="puzzle-retry-btn"
-                    onClick={() => {
-                      if (!currentPuzzle) return;
-                      inlineExplorer.exitExplorer();
-                      setBoardFen(currentPuzzle.fen);
-                      setStepInLine(0);
-                      setLastWrongMove(null);
-                      setStatus('playing');
-                      setLastMoveUci(undefined);
-                    }}
-                    className="cm-press inline-flex items-center justify-center gap-1 px-2 py-2 text-xs font-medium rounded-lg border border-[var(--cm-border-strong)] bg-[var(--cm-surface)] hover:bg-[var(--cm-surface-hover)] text-[var(--cm-text)] whitespace-nowrap"
+                    onClick={handleRetryPuzzle}
+                    className="cm-press inline-flex items-center justify-center gap-1 px-1.5 py-1.5 text-[11px] sm:text-xs font-medium rounded-lg border border-[var(--cm-border-strong)] bg-[var(--cm-surface)] hover:bg-[var(--cm-surface-hover)] text-[var(--cm-text)] whitespace-nowrap"
                   >
                     <RotateCcw className="w-3.5 h-3.5 shrink-0" />
                     <span>{isAr ? 'إعادة الموقف' : 'Retry'}</span>
@@ -1082,7 +1616,7 @@ export const PuzzlesTrainerView: React.FC<PuzzlesTrainerViewProps> = ({
                     data-testid="puzzle-reveal-btn"
                     onClick={handleRevealSolution}
                     disabled={status === 'solved' || status === 'revealed'}
-                    className="cm-press inline-flex items-center justify-center gap-1 px-2 py-2 text-xs font-semibold rounded-lg border border-[#B45309] text-[#B45309] dark:text-[#FBBF24] bg-[var(--cm-surface)] hover:bg-[#B45309]/10 disabled:opacity-40 whitespace-nowrap"
+                    className="cm-press inline-flex items-center justify-center gap-1 px-1.5 py-1.5 text-[11px] sm:text-xs font-semibold rounded-lg border border-[#B45309] text-[#B45309] dark:text-[#FBBF24] bg-[var(--cm-surface)] hover:bg-[#B45309]/10 disabled:opacity-40 whitespace-nowrap"
                   >
                     <HelpCircle className="w-3.5 h-3.5 shrink-0" />
                     <span>{isAr ? 'اعرض الحل' : 'Solution'}</span>
@@ -1093,7 +1627,7 @@ export const PuzzlesTrainerView: React.FC<PuzzlesTrainerViewProps> = ({
                     data-testid="puzzle-hint-btn"
                     onClick={() => setShowHint(true)}
                     disabled={status === 'solved' || status === 'revealed'}
-                    className="cm-press inline-flex items-center justify-center gap-1 px-2 py-2 text-xs font-medium rounded-lg border border-[var(--cm-border-strong)] bg-[var(--cm-surface)] hover:bg-[var(--cm-surface-hover)] text-[var(--cm-text)] disabled:opacity-40 whitespace-nowrap"
+                    className="cm-press inline-flex items-center justify-center gap-1 px-1.5 py-1.5 text-[11px] sm:text-xs font-medium rounded-lg border border-[var(--cm-border-strong)] bg-[var(--cm-surface)] hover:bg-[var(--cm-surface-hover)] text-[var(--cm-text)] disabled:opacity-40 whitespace-nowrap"
                   >
                     <Lightbulb className="w-3.5 h-3.5 shrink-0" />
                     <span>{isAr ? 'تلميح' : 'Hint'}</span>
@@ -1103,48 +1637,9 @@ export const PuzzlesTrainerView: React.FC<PuzzlesTrainerViewProps> = ({
             </div>
           </div>
 
-          {/* Puzzle Details, Inline Explorer Panel & Post-Solve Feedback Card */}
-          <div
-            data-testid="puzzle-details-card"
-            className="lg:col-span-6 space-y-3.5 p-4 sm:p-5 rounded-lg border border-[var(--cm-border)] bg-[var(--cm-surface)] min-h-0 lg:h-full lg:overflow-y-auto"
-          >
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--cm-border)] pb-3">
-              <div>
-                <h3 className="text-sm sm:text-base font-bold">
-                  {warmupMode
-                    ? isAr
-                      ? `إحماء سريع: تمرين ${currentIndex + 1} من ${activePuzzleList.length}`
-                      : `Quick Warmup: Puzzle ${currentIndex + 1} of ${activePuzzleList.length}`
-                    : isAr
-                    ? `تفاصيل التمرين #${currentIndex + 1}`
-                    : `Puzzle Details #${currentIndex + 1}`}
-                </h3>
-                <p className="text-xs text-[var(--cm-text-muted)] mt-0.5">
-                  {isAr ? 'من مباراتك ضد' : 'From your game vs'}{' '}
-                  <span className="font-semibold">{currentPuzzle.opponentName}</span> ·{' '}
-                  {isAr ? 'النقلة' : 'Move'}{' '}
-                  <span className="font-mono">{currentPuzzle.moveNumber}</span> ·{' '}
-                  <span className="font-mono">{currentPuzzle.eco}</span>
-                </p>
-              </div>
-            </div>
-
-            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--cm-text-muted)]">
-              <div>
-                {isAr ? 'موضوع تقديري:' : 'Heuristic Theme:'}{' '}
-                <span className="font-semibold text-[var(--cm-text)]">
-                  {getSubThemeLabel(currentPuzzle.theme, language)}
-                </span>
-              </div>
-              <div>
-                {isAr ? 'المرحلة:' : 'Phase:'}{' '}
-                {getPhaseLabel(currentPuzzle.phase, language)} ·{' '}
-                {isAr ? 'فاصل المراجعة:' : 'Review Interval:'}{' '}
-                {formatDaysCount(currentPuzzle.intervalDays || 1, language)}
-              </div>
-            </div>
-
-            {/* Inline Explorer Card when exploring puzzle variations / wrong moves */}
+          {/* Right Column: Inline Explorer Panel + Post-Solve Feedback + Collapsible Static Details (always open on Desktop) */}
+          <div className="lg:col-span-6 flex flex-col gap-2 sm:gap-3 min-h-0 lg:h-full lg:overflow-y-auto">
+            {/* Inline Explorer Card (kept outside collapsible static details so it shows immediately on mobile) */}
             <InlineExplorerPanel
               controller={inlineExplorer}
               isBatchAnalyzing={isBatchAnalyzing}
@@ -1157,98 +1652,12 @@ export const PuzzlesTrainerView: React.FC<PuzzlesTrainerViewProps> = ({
               }
             />
 
-            {/* Prompt banner */}
-            <div className="p-3.5 rounded-md bg-[var(--cm-surface-alt)] text-sm">
-              <div className="font-semibold flex items-center gap-2">
-                <Play className="w-4 h-4 text-[var(--cm-accent)]" />
-                <span>
-                  {isAr
-                    ? `دورك باللون ${currentPuzzle.userColor === 'white' ? 'الأبيض' : 'الأسود'} — جد أفضل نقلة لتجنب الخطأ الذي وقع في المباراة!`
-                    : `Your turn as ${currentPuzzle.userColor === 'white' ? 'White' : 'Black'} — find the best move to avoid the game mistake!`}
-                </span>
-              </div>
-              <div className="text-xs text-[var(--cm-text-muted)] mt-1">
-                {isAr ? 'التقييم قبل الخطأ:' : 'Eval before mistake:'}{' '}
-                <span dir="ltr" className="font-mono">
-                  {(currentPuzzle.cpBefore / 100).toFixed(1)}
-                </span>{' '}
-                · {isAr ? 'تفوق الحل على ثاني خيار:' : 'Lead over 2nd best:'}{' '}
-                <span dir="ltr" className="font-mono">
-                  +{currentPuzzle.winDiffOverSecondBest}%{isAr ? ' نسبة فوز' : ' Win%'}
-                </span>
-              </div>
-            </div>
-
-            {/* Status Feedback: Wrong Try / Hint + Quick Explore Wrong Move */}
-            {status === 'wrong_try' && !inlineExplorer.isActive && (
-              <div className="cm-panel-slide p-3.5 rounded-md bg-[#DC2626]/12 border border-[#DC2626]/30 text-xs text-[#991B1B] dark:text-[#FCA5A5] space-y-2">
-                <div className="font-bold flex items-center gap-1.5">
-                  <XCircle className="w-4 h-4 shrink-0" />
-                  <span>
-                    {isAr
-                      ? `نقلة غير دقيقة${lastWrongMove ? ` (${lastWrongMove.san})` : ''}! حاول مرة أخرى.`
-                      : `Not quite${lastWrongMove ? ` (${lastWrongMove.san})` : ''}! Try again.`}
-                  </span>
-                </div>
-                {showHint && expectedCurrentUci && (
-                  <div className="flex items-center gap-1.5 text-[#78350F] dark:text-[#FDE68A]">
-                    <Lightbulb className="w-3.5 h-3.5 shrink-0" />
-                    <span>
-                      {isAr ? (
-                        <>
-                          تلميح: حرّك القطعة الموجودة في المربع{' '}
-                          <strong dir="ltr" className="font-mono uppercase">
-                            {expectedCurrentUci.slice(0, 2)}
-                          </strong>{' '}
-                          (المربع المظلل باللون الذهبي على الرقعة).
-                        </>
-                      ) : (
-                        <>
-                          Hint: Move the piece on square{' '}
-                          <strong dir="ltr" className="font-mono uppercase">
-                            {expectedCurrentUci.slice(0, 2)}
-                          </strong>{' '}
-                          (highlighted in gold on the board).
-                        </>
-                      )}
-                    </span>
-                  </div>
-                )}
-                {lastWrongMove && (
-                  <button
-                    type="button"
-                    data-testid="puzzle-explore-wrong-move-btn"
-                    onClick={() =>
-                      inlineExplorer.startAtPosition(
-                        effectivePuzzleFen,
-                        lastWrongMove.uci
-                      )
-                    }
-                    className="cm-press inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-[var(--cm-accent)] text-[var(--cm-accent-fg)] hover:bg-[var(--cm-accent-hover)] text-xs font-bold"
-                  >
-                    <Sparkles className="w-3.5 h-3.5" />
-                    <span>
-                      {isAr ? (
-                        <>
-                          استكشف <span dir="ltr" className="font-mono">{lastWrongMove.san}</span> بالمستكشف (لماذا هي خطأ؟)
-                        </>
-                      ) : (
-                        <>
-                          Explore <span dir="ltr" className="font-mono">{lastWrongMove.san}</span> in Explorer (Why is it wrong?)
-                        </>
-                      )}
-                    </span>
-                  </button>
-                )}
-              </div>
-            )}
-
-            {/* Status Feedback: Solved or Revealed */}
+            {/* Status Feedback: Solved or Revealed (full Stockfish explanation kept immediately reachable) */}
             {(status === 'solved' || status === 'revealed') && (
               <div
-                className={`cm-panel-slide p-4 rounded-md border text-xs space-y-2.5 ${
+                className={`cm-panel-slide p-3.5 sm:p-4 rounded-lg border text-xs space-y-2.5 ${
                   status === 'solved'
-                    ? 'bg-[var(--cm-surface-alt)] border-[var(--cm-accent)] text-[var(--cm-text)]'
+                    ? 'bg-[var(--cm-surface)] border-[var(--cm-accent)] text-[var(--cm-text)]'
                     : 'bg-[#D97706]/10 border-[#D97706]/35 text-[#78350F] dark:text-[#FDE68A]'
                 }`}
               >
@@ -1281,7 +1690,7 @@ export const PuzzlesTrainerView: React.FC<PuzzlesTrainerViewProps> = ({
                   )}
                 </div>
 
-                <div className="p-3 rounded bg-[var(--cm-surface)] text-[var(--cm-text)] space-y-1.5 border border-[var(--cm-border)]">
+                <div className="p-3 rounded bg-[var(--cm-surface-alt)] text-[var(--cm-text)] space-y-1.5 border border-[var(--cm-border)]">
                   <div>
                     <span className="text-[var(--cm-text-muted)]">
                       {isAr
@@ -1290,7 +1699,8 @@ export const PuzzlesTrainerView: React.FC<PuzzlesTrainerViewProps> = ({
                     </span>
                     <span
                       dir="ltr"
-                      className="font-mono font-bold text-[#B91C1C] dark:text-[#F87171]"
+                      style={{ unicodeBidi: 'isolate' }}
+                      className="inline-block font-mono font-bold text-[#B91C1C] dark:text-[#F87171]"
                     >
                       {currentPuzzle.playedMoveSan} (??)
                     </span>
@@ -1303,7 +1713,8 @@ export const PuzzlesTrainerView: React.FC<PuzzlesTrainerViewProps> = ({
                     </span>
                     <span
                       dir="ltr"
-                      className="font-mono font-bold text-[var(--cm-text)]"
+                      style={{ unicodeBidi: 'isolate' }}
+                      className="inline-block font-mono font-bold text-[var(--cm-text)]"
                     >
                       {currentPuzzle.solutionLineSan.join(' → ')}
                     </span>
@@ -1316,7 +1727,7 @@ export const PuzzlesTrainerView: React.FC<PuzzlesTrainerViewProps> = ({
                   </p>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-2.5 pt-1">
+                <div className="flex flex-wrap items-center gap-2.5 pt-0.5">
                   <button
                     type="button"
                     onClick={() =>
@@ -1334,6 +1745,147 @@ export const PuzzlesTrainerView: React.FC<PuzzlesTrainerViewProps> = ({
               </div>
             )}
 
+            {/* Static Puzzle Details Card (Collapsed by default on mobile, Always visible side column on desktop) */}
+            <div
+              data-testid="puzzle-details-card"
+              className="rounded-lg border border-[var(--cm-border)] bg-[var(--cm-surface)] overflow-hidden"
+            >
+              <button
+                type="button"
+                data-testid="puzzle-details-toggle"
+                aria-expanded={isMobileDetailsOpen}
+                onClick={() => setIsMobileDetailsOpen((prev) => !prev)}
+                className="lg:hidden w-full px-3 py-2 flex items-center justify-between gap-2 bg-[var(--cm-surface-alt)]/70 hover:bg-[var(--cm-surface-hover)] text-[11px] text-[var(--cm-text)] transition-colors"
+              >
+                <span
+                  data-testid="puzzle-details-summary"
+                  className="font-semibold truncate min-w-0"
+                >
+                  {isAr ? (
+                    <>
+                      تفاصيل: ضد {currentPuzzle.opponentName} •{' '}
+                      <span
+                        dir="ltr"
+                        style={{ unicodeBidi: 'isolate' }}
+                        className="font-mono"
+                      >
+                        {currentPuzzle.eco}
+                      </span>{' '}
+                      • {getSubThemeLabel(currentPuzzle.theme, 'ar')}
+                    </>
+                  ) : (
+                    <>
+                      Details: vs {currentPuzzle.opponentName} •{' '}
+                      <span
+                        dir="ltr"
+                        style={{ unicodeBidi: 'isolate' }}
+                        className="font-mono"
+                      >
+                        {currentPuzzle.eco}
+                      </span>{' '}
+                      • {getSubThemeLabel(currentPuzzle.theme, 'en')}
+                    </>
+                  )}
+                </span>
+                <ChevronDown
+                  className={`w-4 h-4 text-[var(--cm-text-muted)] shrink-0 transition-transform duration-200 ${
+                    isMobileDetailsOpen ? 'rotate-180' : ''
+                  }`}
+                />
+              </button>
+
+              <div
+                data-testid="puzzle-details-body"
+                className={`${
+                  isMobileDetailsOpen ? 'block' : 'hidden'
+                } lg:block p-3.5 sm:p-4 lg:p-5 space-y-3 border-t border-[var(--cm-border)] lg:border-t-0`}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--cm-border)] pb-3">
+                  <div>
+                    <h3 className="text-sm sm:text-base font-bold">
+                      {warmupMode
+                        ? isAr
+                          ? `إحماء سريع: تمرين ${currentIndex + 1} من ${activePuzzleList.length}`
+                          : `Quick Warmup: Puzzle ${currentIndex + 1} of ${activePuzzleList.length}`
+                        : isAr
+                        ? `تفاصيل التمرين #${currentIndex + 1}`
+                        : `Puzzle Details #${currentIndex + 1}`}
+                    </h3>
+                    <p className="text-xs text-[var(--cm-text-muted)] mt-0.5">
+                      {isAr ? 'من مباراتك ضد' : 'From your game vs'}{' '}
+                      <span className="font-semibold">{currentPuzzle.opponentName}</span> ·{' '}
+                      {isAr ? 'النقلة' : 'Move'}{' '}
+                      <span
+                        dir="ltr"
+                        style={{ unicodeBidi: 'isolate' }}
+                        className="font-mono"
+                      >
+                        {currentPuzzle.moveNumber}
+                      </span>{' '}
+                      ·{' '}
+                      <span
+                        dir="ltr"
+                        style={{ unicodeBidi: 'isolate' }}
+                        className="font-mono"
+                      >
+                        {currentPuzzle.eco}
+                      </span>
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--cm-text-muted)]">
+                  <div>
+                    {isAr ? 'موضوع تقديري:' : 'Heuristic Theme:'}{' '}
+                    <span className="font-semibold text-[var(--cm-text)]">
+                      {getSubThemeLabel(currentPuzzle.theme, language)}
+                    </span>
+                  </div>
+                  <div>
+                    {isAr ? 'المرحلة:' : 'Phase:'}{' '}
+                    {getPhaseLabel(currentPuzzle.phase, language)} ·{' '}
+                    {isAr ? 'فاصل المراجعة:' : 'Review Interval:'}{' '}
+                    {formatDaysCount(currentPuzzle.intervalDays || 1, language)}
+                  </div>
+                </div>
+
+                {/* Prompt banner */}
+                <div className="p-3.5 rounded-md bg-[var(--cm-surface-alt)] text-sm">
+                  <div className="font-semibold flex items-center gap-2">
+                    <Play className="w-4 h-4 text-[var(--cm-accent)] shrink-0" />
+                    <span>
+                      {isAr
+                        ? `دورك باللون ${currentPuzzle.userColor === 'white' ? 'الأبيض' : 'الأسود'} — جد أفضل نقلة لتجنب الخطأ الذي وقع في المباراة!`
+                        : `Your turn as ${currentPuzzle.userColor === 'white' ? 'White' : 'Black'} — find the best move to avoid the game mistake!`}
+                    </span>
+                  </div>
+                  <div className="text-xs text-[var(--cm-text-muted)] mt-1">
+                    {isAr ? 'التقييم قبل الخطأ:' : 'Eval before mistake:'}{' '}
+                    <span
+                      dir="ltr"
+                      data-testid="puzzle-eval-before-mistake"
+                      style={{ unicodeBidi: 'isolate' }}
+                      className="inline-block font-mono font-semibold text-[var(--cm-text)] tabular-nums"
+                    >
+                      {formatPuzzleBeforeEvalWhitePerspective(
+                        currentPuzzle.cpBefore,
+                        currentPuzzle.userColor
+                      )}
+                    </span>{' '}
+                    · {isAr ? 'تفوق الحل على ثاني خيار:' : 'Lead over 2nd best:'}{' '}
+                    <span
+                      dir="ltr"
+                      data-testid="puzzle-win-diff-second-best"
+                      style={{ unicodeBidi: 'isolate' }}
+                      className="inline-block font-mono font-semibold text-[var(--cm-text)] tabular-nums"
+                    >
+                      {formatWinDiffPercentLabel(currentPuzzle.winDiffOverSecondBest)}
+                    </span>{' '}
+                    <span>{isAr ? 'نسبة فوز' : 'Win%'}</span>
+                  </div>
+                </div>
+              </div>
+            </div>
           </div>
         </div>
       )}

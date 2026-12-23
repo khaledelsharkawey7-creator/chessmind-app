@@ -1275,6 +1275,7 @@ export class StockfishWasmService {
  * - Instant Cancellation: Sends `stop` + `isready` barrier before starting a new search if position changes mid-search.
  */
 export class ExplorerStockfishService {
+  private readonly multiPv: number;
   private worker: Worker | null = null;
   private activeBlobUrl: string | null = null;
   private isReady = false;
@@ -1291,6 +1292,12 @@ export class ExplorerStockfishService {
   /** Set by `terminate()` while an init is in flight; consumed on completion unless a new caller re-requested the engine. */
   private disposeAfterInit = false;
   private readyBarrierTimer: ReturnType<typeof setInterval> | null = null;
+  private searchTimeoutTimer: ReturnType<typeof setTimeout> | null = null;
+  private postStopResolveTimer: ReturnType<typeof setTimeout> | null = null;
+
+  constructor(multiPv: number = 3) {
+    this.multiPv = Math.max(1, Math.min(3, Math.round(multiPv)));
+  }
 
   private clearReadyBarrierTimer(): void {
     if (this.readyBarrierTimer !== null) {
@@ -1299,7 +1306,19 @@ export class ExplorerStockfishService {
     }
   }
 
+  private clearSearchTimers(): void {
+    if (this.searchTimeoutTimer !== null) {
+      clearTimeout(this.searchTimeoutTimer);
+      this.searchTimeoutTimer = null;
+    }
+    if (this.postStopResolveTimer !== null) {
+      clearTimeout(this.postStopResolveTimer);
+      this.postStopResolveTimer = null;
+    }
+  }
+
   private disposeWorkerResources(): void {
+    this.clearSearchTimers();
     if (this.worker) {
       if (this.workerErrorListener) {
         this.worker.removeEventListener('error', this.workerErrorListener);
@@ -1319,6 +1338,7 @@ export class ExplorerStockfishService {
   }
 
   private settlePendingSearch(): void {
+    this.clearSearchTimers();
     this.pendingReject = null;
     if (this.pendingResolve) {
       const resolvePrev = this.pendingResolve;
@@ -1340,7 +1360,7 @@ export class ExplorerStockfishService {
     let initTask: Promise<void> | null = null;
     initTask = (async () => {
       try {
-        const handle = await spawnVerifiedStockfishWorker(3, (line) => {
+        const handle = await spawnVerifiedStockfishWorker(this.multiPv, (line) => {
           if (line === 'readyok' || line.includes('readyok')) {
             this.pendingReadyOkCount = Math.max(0, this.pendingReadyOkCount - 1);
           }
@@ -1429,7 +1449,7 @@ export class ExplorerStockfishService {
     fen: string,
     depth: number = 16,
     onPartialUpdate?: (lines: ExplorerCandidateLine[], currentDepth: number) => void,
-    options?: { clearHash?: boolean }
+    options?: { clearHash?: boolean; maxTimeMs?: number }
   ): Promise<ExplorerCandidateLine[]> {
     const requestId = ++this.activeRequestId;
     this.settlePendingSearch();
@@ -1469,6 +1489,10 @@ export class ExplorerStockfishService {
     }
 
     const clampedDepth = Math.max(10, Math.min(20, depth));
+    const maxTimeMs =
+      typeof options?.maxTimeMs === 'number' && Number.isFinite(options.maxTimeMs)
+        ? Math.max(500, Math.min(30000, Math.round(options.maxTimeMs)))
+        : null;
     const shouldClearHash =
       Boolean(options?.clearHash) ||
       (this.lastAnalyzedFen !== null &&
@@ -1487,7 +1511,7 @@ export class ExplorerStockfishService {
 
       const buildCandidateLines = (): ExplorerCandidateLine[] => {
         const items: ExplorerCandidateLine[] = [];
-        for (const rank of [1, 2, 3] as const) {
+        for (const rank of ([1, 2, 3] as const).slice(0, this.multiPv)) {
           const entry = pvMap.get(rank);
           if (!entry || !entry.pvUci || entry.pvUci.length === 0) continue;
           const firstUci = entry.pvUci[0];
@@ -1510,9 +1534,25 @@ export class ExplorerStockfishService {
         return items;
       };
 
+      const finishCurrentSearch = () => {
+        if (requestId !== this.activeRequestId) return;
+        this.clearSearchTimers();
+        this.isSearching = false;
+        this.currentListener = null;
+        this.pendingResolve = null;
+        this.pendingReject = null;
+        const lines = buildCandidateLines();
+        if (lines.length === 0 && legalMovesUci.size > 0) {
+          reject(new Error('Explorer engine returned empty candidate lines'));
+        } else {
+          resolve(lines);
+        }
+      };
+
       // Strict UCI barrier: ignore ALL info/bestmove until readyok confirms prior search stopped
       let awaitingReadyBarrier = true;
       this.clearReadyBarrierTimer();
+      this.clearSearchTimers();
       let barrierWatchdogTicks = 0;
       this.readyBarrierTimer = setInterval(() => {
         if (requestId !== this.activeRequestId || !awaitingReadyBarrier) {
@@ -1523,6 +1563,7 @@ export class ExplorerStockfishService {
         if (barrierWatchdogTicks >= 4) {
           // Engine never answered `isready` (hung worker): drop it so the next request boots a fresh one
           this.clearReadyBarrierTimer();
+          this.clearSearchTimers();
           this.pendingResolve = null;
           this.pendingReject = null;
           this.currentListener = null;
@@ -1542,9 +1583,21 @@ export class ExplorerStockfishService {
             awaitingReadyBarrier = false;
             this.clearReadyBarrierTimer();
             this.isSearching = true;
-            w.postMessage('setoption name MultiPV value 3');
+            w.postMessage(`setoption name MultiPV value ${this.multiPv}`);
             w.postMessage(`position fen ${fen}`);
             w.postMessage(`go depth ${clampedDepth}`);
+
+            if (maxTimeMs !== null) {
+              this.searchTimeoutTimer = setTimeout(() => {
+                if (requestId !== this.activeRequestId || !this.isSearching) return;
+                w.postMessage('stop');
+                this.postStopResolveTimer = setTimeout(() => {
+                  if (requestId === this.activeRequestId && this.isSearching) {
+                    finishCurrentSearch();
+                  }
+                }, POST_STOP_HARD_RESOLVE_MS);
+              }, maxTimeMs);
+            }
           }
           return;
         }
@@ -1570,18 +1623,7 @@ export class ExplorerStockfishService {
             onPartialUpdate(buildCandidateLines(), parsed.depth);
           }
         } else if (line.startsWith('bestmove ')) {
-          if (requestId === this.activeRequestId) {
-            this.isSearching = false;
-            this.currentListener = null;
-            this.pendingResolve = null;
-            this.pendingReject = null;
-            const lines = buildCandidateLines();
-            if (lines.length === 0 && legalMovesUci.size > 0) {
-              reject(new Error('Explorer engine returned empty candidate lines'));
-            } else {
-              resolve(lines);
-            }
-          }
+          finishCurrentSearch();
         }
       };
 
@@ -1653,7 +1695,8 @@ export class ExplorerStockfishService {
 }
 
 export const stockfishService = new StockfishWasmService();
-export const explorerStockfishService = new ExplorerStockfishService();
+export const explorerStockfishService = new ExplorerStockfishService(3);
+export const puzzleEvalStockfishService = new ExplorerStockfishService(1);
 
 /**
  * Updates the global runtime status pill when verified Native ARM64 Stockfish is active.

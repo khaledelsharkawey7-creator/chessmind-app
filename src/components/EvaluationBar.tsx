@@ -161,6 +161,7 @@ export const EvaluationBar: React.FC<EvaluationBarProps> = ({
       data-orientation={orientation}
       data-eval-label={label}
       data-white-pct={whiteFillPct.toFixed(1)}
+      data-searching={isSearching ? 'true' : 'false'}
       title={
         isAr
           ? `تقييم الموقف (الأبيض): ${label} • نسبة فوز الأبيض ${whiteWinPct.toFixed(1)}%`
