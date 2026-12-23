@@ -11,6 +11,7 @@ import {
   Filter,
   HelpCircle,
   Lightbulb,
+  Loader2,
   Play,
   RotateCcw,
   SkipForward,
@@ -43,20 +44,29 @@ import { InlineExplorerPanel, useInlineExplorer } from './InlineExplorerPanel';
 import { playChessMoveSound, triggerChessHaptic } from '../utils/chessSound';
 import { puzzleEvalStockfishService } from '../services/stockfishEngine';
 import {
+  classifyAlternativePuzzleMove,
   computeTerminalPuzzleEval,
   evaluateUserPuzzleMove,
   executePendingComputerReply,
   formatPuzzleBeforeEvalWhitePerspective,
   formatWinDiffPercentLabel,
+  getWhitePerspectiveEvalFromPuzzleCpBefore,
+  isFinalUserPuzzleStep,
   isPendingReplyValidForState,
+  normalizeFenKey,
   PendingComputerReply,
   PuzzleLiveEval,
   resolveDisplayedNormalPuzzleEval,
   shouldAcceptPuzzleEvalResult,
+  WhitePerspectiveEval,
 } from '../utils/puzzleTrainerState';
 
 const NORMAL_PUZZLE_EVAL_MAX_DEPTH = 16;
 const NORMAL_PUZZLE_EVAL_MAX_TIME_MS = 3500;
+const ALT_MOVE_CHECK_DEPTH = 13;
+const ALT_MOVE_CHECK_MAX_TIME_MS = 1200;
+const ALT_BASELINE_CHECK_DEPTH = 12;
+const ALT_BASELINE_CHECK_MAX_TIME_MS = 800;
 
 interface PuzzlesTrainerViewProps {
   puzzles: TrainingPuzzle[];
@@ -186,17 +196,38 @@ export const PuzzlesTrainerView: React.FC<PuzzlesTrainerViewProps> = ({
   const [isNormalEvalSearching, setIsNormalEvalSearching] =
     useState<boolean>(false);
   const [evalResetToken, setEvalResetToken] = useState<number>(0);
+  const [isCheckingAlternative, setIsCheckingAlternative] =
+    useState<boolean>(false);
+  const [goodAlternativeMove, setGoodAlternativeMove] = useState<{
+    uci: string;
+    san: string;
+    evalLabel: string;
+  } | null>(null);
+  const [solvedViaAlternativeSan, setSolvedViaAlternativeSan] = useState<
+    string | null
+  >(null);
 
   const evalRequestIdRef = useRef<number>(0);
+  const altCheckRequestIdRef = useRef<number>(0);
+  const liveEvalRef = useRef<PuzzleLiveEval | null>(null);
+  liveEvalRef.current = liveEval;
   const lastEvaluatedPuzzleIdRef = useRef<string | null>(null);
   const lastResetTokenRef = useRef<number>(0);
   const pendingReplyRef = useRef<PendingComputerReply | null>(null);
   pendingReplyRef.current = pendingComputerReply;
   const prevExplorerActiveRef = useRef<boolean>(false);
 
+  const clearAlternativeCheckState = () => {
+    altCheckRequestIdRef.current++;
+    setIsCheckingAlternative(false);
+    setGoodAlternativeMove(null);
+    setSolvedViaAlternativeSan(null);
+  };
+
   useEffect(() => {
     if (customSessionPuzzles && customSessionPuzzles.length > 0) {
       evalRequestIdRef.current++;
+      clearAlternativeCheckState();
       puzzleEvalStockfishService.stop();
       setPendingComputerReply(null);
       setLiveEval(null);
@@ -211,6 +242,7 @@ export const PuzzlesTrainerView: React.FC<PuzzlesTrainerViewProps> = ({
 
   useEffect(() => {
     evalRequestIdRef.current++;
+    clearAlternativeCheckState();
     puzzleEvalStockfishService.stop();
     setPendingComputerReply(null);
     setLiveEval(null);
@@ -278,6 +310,7 @@ export const PuzzlesTrainerView: React.FC<PuzzlesTrainerViewProps> = ({
     prevExplorerActiveRef.current = inlineExplorer.isActive;
     if (wasActive === inlineExplorer.isActive) return;
 
+    clearAlternativeCheckState();
     const queued = pendingReplyRef.current;
     if (!wasActive && inlineExplorer.isActive && queued) {
       // Explorer already captured effectivePuzzleFen (post-user-move); restore normal board to user's turn
@@ -420,6 +453,7 @@ export const PuzzlesTrainerView: React.FC<PuzzlesTrainerViewProps> = ({
 
   useEffect(() => {
     return () => {
+      altCheckRequestIdRef.current++;
       puzzleEvalStockfishService.terminate();
     };
   }, []);
@@ -476,7 +510,7 @@ export const PuzzlesTrainerView: React.FC<PuzzlesTrainerViewProps> = ({
       return;
     }
 
-    if (canStepForwardReply) {
+    if (canStepForwardReply || isCheckingAlternative) {
       return;
     }
 
@@ -494,6 +528,7 @@ export const PuzzlesTrainerView: React.FC<PuzzlesTrainerViewProps> = ({
     });
 
     if (moveOutcome.kind === 'awaiting_forward') {
+      clearAlternativeCheckState();
       setBoardPuzzleId(currentPuzzle.id);
       setBoardFen(moveOutcome.nextFen);
       setLastMoveUci(moveOutcome.lastMoveUci);
@@ -505,6 +540,7 @@ export const PuzzlesTrainerView: React.FC<PuzzlesTrainerViewProps> = ({
     }
 
     if (moveOutcome.kind === 'solved') {
+      clearAlternativeCheckState();
       setBoardPuzzleId(currentPuzzle.id);
       setBoardFen(moveOutcome.nextFen);
       setLastMoveUci(moveOutcome.lastMoveUci);
@@ -520,14 +556,230 @@ export const PuzzlesTrainerView: React.FC<PuzzlesTrainerViewProps> = ({
       return;
     }
 
-    // Wrong attempt: normal puzzle behavior + instant option to explore why that move fails
-    setMadeWrongTry(true);
-    setLastWrongMove({ uci, san });
-    setShowHint(true);
-    setStatus('wrong_try');
+    // Move differs from stored solution line: verify live via Stockfish before penalizing
+    const targetPuzzle = currentPuzzle;
+    const targetPuzzleId = currentPuzzle.id;
+    const targetFen = effectivePuzzleFen;
+    const targetStep = effectiveStepInLine;
+    const isFinalUserMove = isFinalUserPuzzleStep(targetPuzzle, targetStep);
+    const madeWrongTrySnapshot = madeWrongTry;
+    const startTimeSnapshot = startTimeMs;
+
+    const applyWrongMove = () => {
+      setGoodAlternativeMove(null);
+      setSolvedViaAlternativeSan(null);
+      setMadeWrongTry(true);
+      setLastWrongMove({ uci, san });
+      setShowHint(true);
+      setStatus('wrong_try');
+      setIsCheckingAlternative(false);
+    };
+
+    let afterFen = '';
+    let isAfterCheckmate = false;
+    let isAfterDraw = false;
+    try {
+      const tempChess = new Chess(targetFen);
+      const from = uci.slice(0, 2);
+      const to = uci.slice(2, 4);
+      const promotion = uci.length > 4 ? uci[4].toLowerCase() : undefined;
+      const moved = tempChess.move({ from, to, promotion });
+      if (!moved) {
+        applyWrongMove();
+        return;
+      }
+      afterFen = tempChess.fen();
+      isAfterCheckmate = tempChess.isCheckmate();
+      isAfterDraw =
+        !isAfterCheckmate &&
+        (tempChess.isStalemate() ||
+          tempChess.isDraw() ||
+          tempChess.isInsufficientMaterial() ||
+          tempChess.isThreefoldRepetition() ||
+          tempChess.moves().length === 0);
+    } catch {
+      applyWrongMove();
+      return;
+    }
+
+    // Immediate checkmate always counts as a valid alternative solution without waiting on Stockfish
+    if (isAfterCheckmate) {
+      clearAlternativeCheckState();
+      setBoardPuzzleId(targetPuzzleId);
+      setBoardFen(afterFen);
+      setLastMoveUci(uci);
+      setLastWrongMove(null);
+      setPendingComputerReply(null);
+      setSolvedViaAlternativeSan(san);
+      setStatus('solved');
+      triggerChessHaptic('success');
+      onAttemptCompleted(
+        targetPuzzle,
+        !madeWrongTrySnapshot,
+        Date.now() - startTimeSnapshot
+      );
+      return;
+    }
+
+    if (isBatchAnalyzing) {
+      applyWrongMove();
+      return;
+    }
+
+    const altReqId = ++altCheckRequestIdRef.current;
+    evalRequestIdRef.current++;
+    setIsNormalEvalSearching(false);
+    setLastWrongMove(null);
+    setGoodAlternativeMove(null);
+    setIsCheckingAlternative(true);
+
+    const isStillValid = () =>
+      altReqId === altCheckRequestIdRef.current &&
+      activeEvalTargetRef.current.puzzleId === targetPuzzleId &&
+      normalizeFenKey(activeEvalTargetRef.current.fen) ===
+        normalizeFenKey(targetFen) &&
+      !activeEvalTargetRef.current.isExplorerActive;
+
+    void (async () => {
+      try {
+        let beforeEval: WhitePerspectiveEval | null = null;
+        const beforeTerminal = computeTerminalPuzzleEval(targetFen);
+        if (beforeTerminal.isTerminal) {
+          beforeEval = {
+            whiteCp: beforeTerminal.whiteCp,
+            whiteMate: beforeTerminal.whiteMate,
+          };
+        } else if (
+          liveEvalRef.current &&
+          liveEvalRef.current.puzzleId === targetPuzzleId &&
+          normalizeFenKey(liveEvalRef.current.fen) ===
+            normalizeFenKey(targetFen) &&
+          liveEvalRef.current.depth >= 10
+        ) {
+          beforeEval = {
+            whiteCp: liveEvalRef.current.whiteCp,
+            whiteMate: liveEvalRef.current.whiteMate,
+          };
+        } else {
+          const baselineLines =
+            await puzzleEvalStockfishService.analyzePositionMultiPv3(
+              targetFen,
+              ALT_BASELINE_CHECK_DEPTH,
+              undefined,
+              {
+                clearHash: false,
+                maxTimeMs: ALT_BASELINE_CHECK_MAX_TIME_MS,
+              }
+            );
+          if (!isStillValid()) return;
+          const topBase = baselineLines[0];
+          if (topBase) {
+            beforeEval = {
+              whiteCp: topBase.cp ?? 0,
+              whiteMate: topBase.mate ?? null,
+            };
+            setLiveEval({
+              puzzleId: targetPuzzleId,
+              fen: targetFen,
+              whiteCp: beforeEval.whiteCp,
+              whiteMate: beforeEval.whiteMate,
+              depth: ALT_BASELINE_CHECK_DEPTH,
+            });
+          } else if (targetStep === 0) {
+            beforeEval = getWhitePerspectiveEvalFromPuzzleCpBefore(
+              targetPuzzle.cpBefore,
+              targetPuzzle.userColor
+            );
+          } else {
+            applyWrongMove();
+            return;
+          }
+        }
+
+        let afterEval: WhitePerspectiveEval;
+        const afterTerminal = computeTerminalPuzzleEval(afterFen);
+        if (afterTerminal.isTerminal) {
+          afterEval = isAfterDraw
+            ? { whiteCp: 0, whiteMate: null }
+            : {
+                whiteCp: afterTerminal.whiteCp,
+                whiteMate: afterTerminal.whiteMate,
+              };
+        } else {
+          const afterLines =
+            await puzzleEvalStockfishService.analyzePositionMultiPv3(
+              afterFen,
+              ALT_MOVE_CHECK_DEPTH,
+              undefined,
+              {
+                clearHash: false,
+                maxTimeMs: ALT_MOVE_CHECK_MAX_TIME_MS,
+              }
+            );
+          if (!isStillValid()) return;
+          const topAfter = afterLines[0];
+          if (!topAfter) {
+            applyWrongMove();
+            return;
+          }
+          afterEval = {
+            whiteCp: topAfter.cp ?? 0,
+            whiteMate: topAfter.mate ?? null,
+          };
+        }
+
+        if (!isStillValid()) return;
+
+        const classification = classifyAlternativePuzzleMove({
+          userColor: targetPuzzle.userColor,
+          beforeEval,
+          afterEval,
+          isFinalUserMove,
+          isAfterCheckmate,
+          isAfterDraw,
+        });
+
+        if (classification.verdict === 'solved_alternative') {
+          setIsCheckingAlternative(false);
+          setGoodAlternativeMove(null);
+          setLastWrongMove(null);
+          setPendingComputerReply(null);
+          setBoardPuzzleId(targetPuzzleId);
+          setBoardFen(afterFen);
+          setLastMoveUci(uci);
+          setSolvedViaAlternativeSan(san);
+          setStatus('solved');
+          triggerChessHaptic('success');
+          onAttemptCompleted(
+            targetPuzzle,
+            !madeWrongTrySnapshot,
+            Date.now() - startTimeSnapshot
+          );
+          return;
+        }
+
+        if (classification.verdict === 'good_alternative') {
+          setIsCheckingAlternative(false);
+          setLastWrongMove(null);
+          setGoodAlternativeMove({
+            uci,
+            san,
+            evalLabel: classification.evalLabel,
+          });
+          setStatus('playing');
+          return;
+        }
+
+        applyWrongMove();
+      } catch {
+        if (!isStillValid()) return;
+        applyWrongMove();
+      }
+    })();
   };
 
   const handleStepForwardComputerReply = () => {
+    clearAlternativeCheckState();
     const replyOutcome = executePendingComputerReply({
       pendingReply: pendingComputerReply,
       currentPuzzle,
@@ -559,6 +811,7 @@ export const PuzzlesTrainerView: React.FC<PuzzlesTrainerViewProps> = ({
   const handleRetryPuzzle = () => {
     if (!currentPuzzle) return;
     evalRequestIdRef.current++;
+    clearAlternativeCheckState();
     puzzleEvalStockfishService.stop();
     setPendingComputerReply(null);
     setLiveEval(null);
@@ -576,6 +829,7 @@ export const PuzzlesTrainerView: React.FC<PuzzlesTrainerViewProps> = ({
 
   const handleNavigatePuzzle = (targetIndex: number) => {
     evalRequestIdRef.current++;
+    clearAlternativeCheckState();
     puzzleEvalStockfishService.stop();
     setPendingComputerReply(null);
     setLiveEval(null);
@@ -598,6 +852,7 @@ export const PuzzlesTrainerView: React.FC<PuzzlesTrainerViewProps> = ({
 
   const resetForFilterChange = () => {
     evalRequestIdRef.current++;
+    clearAlternativeCheckState();
     puzzleEvalStockfishService.stop();
     setPendingComputerReply(null);
     setLiveEval(null);
@@ -617,6 +872,7 @@ export const PuzzlesTrainerView: React.FC<PuzzlesTrainerViewProps> = ({
 
   const handleRevealSolution = () => {
     if (!currentPuzzle || status === 'solved' || status === 'revealed') return;
+    clearAlternativeCheckState();
     setPendingComputerReply(null);
     setMadeWrongTry(true);
     setStatus('revealed');
@@ -1182,7 +1438,10 @@ export const PuzzlesTrainerView: React.FC<PuzzlesTrainerViewProps> = ({
                     : effectivePuzzleFen
                 }
                 orientation={currentPuzzle.userColor}
-                interactive={inlineExplorer.isActive || !canStepForwardReply}
+                interactive={
+                  inlineExplorer.isActive ||
+                  (!canStepForwardReply && !isCheckingAlternative)
+                }
                 language={language}
                 onMove={handleUserMove}
                 lastMoveUci={
@@ -1227,7 +1486,21 @@ export const PuzzlesTrainerView: React.FC<PuzzlesTrainerViewProps> = ({
 
               {/* Compact Live Move Feedback Directly Beneath the Board (renders ZERO height when idle) */}
               {!inlineExplorer.isActive &&
-                (canStepForwardReply ? (
+                (isCheckingAlternative ? (
+                  <div
+                    data-testid="puzzle-live-feedback"
+                    data-state="checking"
+                    role="status"
+                    className="cm-panel-slide px-2.5 py-1 rounded-md border border-[var(--cm-border-strong)] bg-[var(--cm-surface-alt)] text-[var(--cm-text)] text-[11px] sm:text-xs font-semibold flex items-center gap-1.5"
+                  >
+                    <Loader2 className="w-3.5 h-3.5 shrink-0 animate-spin text-[var(--cm-accent)]" />
+                    <span className="min-w-0">
+                      {isAr
+                        ? 'جاري فحص النقلة بالمحرك...'
+                        : 'Checking move with engine...'}
+                    </span>
+                  </div>
+                ) : canStepForwardReply ? (
                   <div
                     data-testid="puzzle-live-feedback"
                     role="status"
@@ -1239,6 +1512,134 @@ export const PuzzlesTrainerView: React.FC<PuzzlesTrainerViewProps> = ({
                         ? 'نقلة صحيحة! اضغط «تقدم» لرؤية رد الكمبيوتر'
                         : 'Good move! Press "Forward" for computer reply'}
                     </span>
+                  </div>
+                ) : goodAlternativeMove && status === 'playing' ? (
+                  <div
+                    data-testid="puzzle-live-feedback"
+                    data-state="good-alternative"
+                    role="status"
+                    className="cm-panel-slide px-2.5 py-1.5 rounded-md border border-emerald-500/40 bg-emerald-500/10 text-[11px] sm:text-xs text-emerald-900 dark:text-emerald-200 space-y-1"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5">
+                      <div className="font-semibold flex items-start gap-1 min-w-0">
+                        <CheckCircle2 className="w-3.5 h-3.5 shrink-0 mt-0.5 text-emerald-600 dark:text-emerald-400" />
+                        <span>
+                          {isAr ? (
+                            <>
+                              نقلة جيدة (
+                              <span
+                                dir="ltr"
+                                style={{ unicodeBidi: 'isolate' }}
+                                className="font-mono font-bold"
+                              >
+                                {goodAlternativeMove.san}
+                              </span>
+                              ، تقييم{' '}
+                              <span
+                                dir="ltr"
+                                style={{ unicodeBidi: 'isolate' }}
+                                className="font-mono font-bold"
+                              >
+                                {goodAlternativeMove.evalLabel}
+                              </span>
+                              ) — ليست خطأ، لكن خط الحل المحفوظ مختلف. جرّب نقلة أخرى
+                            </>
+                          ) : (
+                            <>
+                              Good move (
+                              <span
+                                dir="ltr"
+                                style={{ unicodeBidi: 'isolate' }}
+                                className="font-mono font-bold"
+                              >
+                                {goodAlternativeMove.san}
+                              </span>
+                              , eval{' '}
+                              <span
+                                dir="ltr"
+                                style={{ unicodeBidi: 'isolate' }}
+                                className="font-mono font-bold"
+                              >
+                                {goodAlternativeMove.evalLabel}
+                              </span>
+                              ) — not a mistake, but the saved solution line differs. Try another move
+                            </>
+                          )}
+                        </span>
+                      </div>
+
+                      {showHint && expectedCurrentUci && (
+                        <div className="flex items-center gap-1 text-[#78350F] dark:text-[#FDE68A] font-semibold whitespace-nowrap">
+                          <Lightbulb className="w-3 h-3 shrink-0" />
+                          <span>
+                            {isAr ? (
+                              <>
+                                تلميح: المربع{' '}
+                                <strong
+                                  dir="ltr"
+                                  style={{ unicodeBidi: 'isolate' }}
+                                  className="font-mono uppercase"
+                                >
+                                  {expectedCurrentUci.slice(0, 2)}
+                                </strong>
+                              </>
+                            ) : (
+                              <>
+                                Hint: square{' '}
+                                <strong
+                                  dir="ltr"
+                                  style={{ unicodeBidi: 'isolate' }}
+                                  className="font-mono uppercase"
+                                >
+                                  {expectedCurrentUci.slice(0, 2)}
+                                </strong>
+                              </>
+                            )}
+                          </span>
+                        </div>
+                      )}
+                    </div>
+
+                    <button
+                      type="button"
+                      data-testid="puzzle-explore-good-alt-btn"
+                      onClick={() =>
+                        inlineExplorer.startAtPosition(
+                          effectivePuzzleFen,
+                          goodAlternativeMove.uci
+                        )
+                      }
+                      className="cm-press inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-emerald-600/35 bg-emerald-600/15 hover:bg-emerald-600/25 text-emerald-950 dark:text-emerald-100 text-[11px] font-bold"
+                    >
+                      <Sparkles className="w-3 h-3 shrink-0" />
+                      <span>
+                        {isAr ? (
+                          <>
+                            استكشف{' '}
+                            <span
+                              dir="ltr"
+                              style={{ unicodeBidi: 'isolate' }}
+                              className="font-mono"
+                            >
+                              {goodAlternativeMove.san}
+                            </span>{' '}
+                            بالمستكشف
+                          </>
+                        ) : (
+                          <>
+                            Explore{' '}
+                            <span
+                              dir="ltr"
+                              style={{ unicodeBidi: 'isolate' }}
+                              className="font-mono"
+                            >
+                              {goodAlternativeMove.san}
+                            </span>{' '}
+                            in Explorer
+                          </>
+                        )}
+                      </span>
+                    </button>
                   </div>
                 ) : status === 'wrong_try' ? (
                   <div
@@ -1423,6 +1824,33 @@ export const PuzzlesTrainerView: React.FC<PuzzlesTrainerViewProps> = ({
                                 : currentPuzzle.intervalDays <= 1
                                 ? 3
                                 : 7;
+                              if (solvedViaAlternativeSan) {
+                                return isAr ? (
+                                  <>
+                                    حل بديل صحيح (
+                                    <span
+                                      dir="ltr"
+                                      style={{ unicodeBidi: 'isolate' }}
+                                      className="font-mono font-bold"
+                                    >
+                                      {solvedViaAlternativeSan}
+                                    </span>
+                                    ) • المراجعة بعد {formatDaysCount(nextDays, 'ar')}
+                                  </>
+                                ) : (
+                                  <>
+                                    Valid alternative solution (
+                                    <span
+                                      dir="ltr"
+                                      style={{ unicodeBidi: 'isolate' }}
+                                      className="font-mono font-bold"
+                                    >
+                                      {solvedViaAlternativeSan}
+                                    </span>
+                                    ) • Review in {formatDaysCount(nextDays, 'en')}
+                                  </>
+                                );
+                              }
                               return isAr
                                 ? `أحسنت! حللتَ التمرين • المراجعة بعد ${formatDaysCount(nextDays, 'ar')}`
                                 : `Well done! Solved • Review in ${formatDaysCount(nextDays, 'en')}`;
@@ -1672,6 +2100,33 @@ export const PuzzlesTrainerView: React.FC<PuzzlesTrainerViewProps> = ({
                             : currentPuzzle.intervalDays <= 1
                             ? 3
                             : 7;
+                          if (solvedViaAlternativeSan) {
+                            return isAr ? (
+                              <>
+                                حل بديل صحيح (
+                                <span
+                                  dir="ltr"
+                                  style={{ unicodeBidi: 'isolate' }}
+                                  className="font-mono font-bold"
+                                >
+                                  {solvedViaAlternativeSan}
+                                </span>
+                                )! حللتَ التمرين بنجاح — سيعود للمراجعة بعد {formatDaysCount(nextDays, 'ar')}. (يمكنك لعب أي نقلة الآن للاستكشاف!)
+                              </>
+                            ) : (
+                              <>
+                                Valid alternative solution (
+                                <span
+                                  dir="ltr"
+                                  style={{ unicodeBidi: 'isolate' }}
+                                  className="font-mono font-bold"
+                                >
+                                  {solvedViaAlternativeSan}
+                                </span>
+                                )! Puzzle solved — next review in {formatDaysCount(nextDays, 'en')}. (Feel free to play moves to explore!)
+                              </>
+                            );
+                          }
                           return isAr
                             ? `أحسنت! حللتَ التمرين بنجاح — سيعود للمراجعة بعد ${formatDaysCount(nextDays, 'ar')}. (يمكنك لعب أي نقلة الآن للاستكشاف!)`
                             : `Well done! Puzzle solved — next review in ${formatDaysCount(nextDays, 'en')}. (Feel free to play moves to explore!)`;

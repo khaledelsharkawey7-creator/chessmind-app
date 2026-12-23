@@ -1,5 +1,7 @@
 import { Chess, Square } from 'chess.js';
 import { PlayerColor, TrainingPuzzle } from '../types/chess';
+import { cpToWinPercentage, normalizeToPlayerCp } from './lilaFormulas';
+import { formatWhiteEvalLabel } from './uciEvalParser';
 
 export interface PendingComputerReply {
   puzzleId: string;
@@ -368,4 +370,181 @@ export function formatWinDiffPercentLabel(winDiff: number): string {
   }
   const rounded = Number(winDiff.toFixed(1));
   return `${rounded > 0 ? '+' : ''}${rounded}%`;
+}
+
+export interface WhitePerspectiveEval {
+  whiteCp: number;
+  whiteMate: number | null;
+}
+
+export type AlternativeMoveVerdict =
+  | 'solved_alternative'
+  | 'good_alternative'
+  | 'wrong';
+
+export interface AlternativeMoveClassification {
+  verdict: AlternativeMoveVerdict;
+  winLossPct: number;
+  evalLabel: string;
+  missedForcedMate: boolean;
+  allowedForcedMate: boolean;
+}
+
+/**
+ * Returns true when `stepInLine` is the user's final move in the stored solution line
+ * (i.e., there is no subsequent opponent reply followed by another user move).
+ */
+export function isFinalUserPuzzleStep(
+  puzzle: Pick<TrainingPuzzle, 'solutionLineUci'>,
+  stepInLine: number
+): boolean {
+  const nextReplyStep = stepInLine + 1;
+  const hasFollowUpUserMove =
+    nextReplyStep < puzzle.solutionLineUci.length &&
+    nextReplyStep < 5 &&
+    nextReplyStep + 1 < puzzle.solutionLineUci.length;
+  return !hasFollowUpUserMove;
+}
+
+/**
+ * Converts `puzzle.cpBefore` (stored from the user's perspective) into White's absolute perspective.
+ */
+export function getWhitePerspectiveEvalFromPuzzleCpBefore(
+  cpBefore: number,
+  userColor: PlayerColor
+): WhitePerspectiveEval {
+  const whiteCp = userColor === 'white' ? cpBefore : -cpBefore;
+  const whiteMate = whiteCp >= 9999 ? 1 : whiteCp <= -9999 ? -1 : null;
+  return { whiteCp, whiteMate };
+}
+
+function getMoverMate(
+  ev: WhitePerspectiveEval,
+  userColor: PlayerColor
+): number | null {
+  const sign = userColor === 'white' ? 1 : -1;
+  if (ev.whiteMate !== null && Number.isFinite(ev.whiteMate) && ev.whiteMate !== 0) {
+    return ev.whiteMate * sign;
+  }
+  if (Number.isFinite(ev.whiteCp) && Math.abs(ev.whiteCp) >= 9999) {
+    return (ev.whiteCp > 0 ? 1 : -1) * sign;
+  }
+  return null;
+}
+
+/**
+ * Classifies an alternative puzzle move (not matching the saved line) using live White-perspective evals.
+ * - Delivering checkmate always solves immediately.
+ * - Missing own forced mate or allowing opponent forced mate is rejected as wrong.
+ * - Maintaining/finding forced mate or keeping eval equal/better (or Win% loss <= 4%) is strong:
+ *   accepted as `solved_alternative` on the final user move, or `good_alternative` on multi-move puzzles.
+ */
+export function classifyAlternativePuzzleMove(params: {
+  userColor: PlayerColor;
+  beforeEval: WhitePerspectiveEval;
+  afterEval: WhitePerspectiveEval;
+  isFinalUserMove: boolean;
+  isAfterCheckmate?: boolean;
+  isAfterDraw?: boolean;
+  maxWinLossPct?: number;
+}): AlternativeMoveClassification {
+  const {
+    userColor,
+    beforeEval,
+    afterEval,
+    isFinalUserMove,
+    isAfterCheckmate = false,
+    isAfterDraw = false,
+    maxWinLossPct = 4,
+  } = params;
+
+  const evalLabel = formatWhiteEvalLabel(afterEval.whiteCp, afterEval.whiteMate);
+
+  if (isAfterCheckmate) {
+    return {
+      verdict: 'solved_alternative',
+      winLossPct: 0,
+      evalLabel,
+      missedForcedMate: false,
+      allowedForcedMate: false,
+    };
+  }
+
+  const moverMateBefore = getMoverMate(beforeEval, userColor);
+  const moverMateAfter = isAfterDraw ? null : getMoverMate(afterEval, userColor);
+
+  const allowedForcedMate =
+    moverMateAfter !== null &&
+    moverMateAfter < 0 &&
+    (moverMateBefore === null || moverMateBefore > 0);
+
+  const missedForcedMate =
+    moverMateBefore !== null &&
+    moverMateBefore > 0 &&
+    (moverMateAfter === null || moverMateAfter <= 0);
+
+  const moverCpBefore = normalizeToPlayerCp(
+    beforeEval.whiteCp,
+    beforeEval.whiteMate,
+    userColor
+  );
+  const moverCpAfter = isAfterDraw
+    ? 0
+    : normalizeToPlayerCp(afterEval.whiteCp, afterEval.whiteMate, userColor);
+  const moverWinBefore = cpToWinPercentage(moverCpBefore, moverMateBefore);
+  const moverWinAfter = isAfterDraw
+    ? 50
+    : cpToWinPercentage(moverCpAfter, moverMateAfter);
+  const winLossPct = Number(Math.max(0, moverWinBefore - moverWinAfter).toFixed(2));
+
+  if (allowedForcedMate || missedForcedMate) {
+    return {
+      verdict: 'wrong',
+      winLossPct,
+      evalLabel,
+      missedForcedMate,
+      allowedForcedMate,
+    };
+  }
+
+  if (moverMateAfter !== null && moverMateAfter > 0) {
+    return {
+      verdict: isFinalUserMove ? 'solved_alternative' : 'good_alternative',
+      winLossPct: 0,
+      evalLabel,
+      missedForcedMate: false,
+      allowedForcedMate: false,
+    };
+  }
+
+  if (moverMateAfter !== null && moverMateAfter < 0) {
+    const delayedMate =
+      moverMateBefore !== null &&
+      moverMateBefore < 0 &&
+      Math.abs(moverMateAfter) >= Math.abs(moverMateBefore);
+    return {
+      verdict: delayedMate
+        ? isFinalUserMove
+          ? 'solved_alternative'
+          : 'good_alternative'
+        : 'wrong',
+      winLossPct,
+      evalLabel,
+      missedForcedMate: false,
+      allowedForcedMate: false,
+    };
+  }
+
+  const isStrong = moverCpAfter >= moverCpBefore || winLossPct <= maxWinLossPct;
+  return {
+    verdict: isStrong
+      ? isFinalUserMove
+        ? 'solved_alternative'
+        : 'good_alternative'
+      : 'wrong',
+    winLossPct,
+    evalLabel,
+    missedForcedMate: false,
+    allowedForcedMate: false,
+  };
 }

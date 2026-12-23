@@ -3,11 +3,14 @@ import test from 'node:test';
 import { Chess } from 'chess.js';
 import { TrainingPuzzle } from '../types/chess';
 import {
+  classifyAlternativePuzzleMove,
   computeTerminalPuzzleEval,
   evaluateUserPuzzleMove,
   executePendingComputerReply,
   formatPuzzleBeforeEvalWhitePerspective,
   formatWinDiffPercentLabel,
+  getWhitePerspectiveEvalFromPuzzleCpBefore,
+  isFinalUserPuzzleStep,
   isPendingReplyValidForState,
   normalizeFenKey,
   resolveDisplayedNormalPuzzleEval,
@@ -498,4 +501,178 @@ test('formatWinDiffPercentLabel formats explicit sign and percentage', () => {
   assert.equal(formatWinDiffPercentLabel(35.9), '+35.9%');
   assert.equal(formatWinDiffPercentLabel(20), '+20%');
   assert.equal(formatWinDiffPercentLabel(0), '0%');
+});
+
+test('isFinalUserPuzzleStep matches stored multi-move puzzle termination', () => {
+  assert.equal(isFinalUserPuzzleStep({ solutionLineUci: ['e2e4'] }, 0), true);
+  assert.equal(isFinalUserPuzzleStep({ solutionLineUci: ['e2e4', 'e7e5'] }, 0), true);
+  assert.equal(isFinalUserPuzzleStep({ solutionLineUci: ['e2e4', 'e7e5', 'g1f3'] }, 0), false);
+  assert.equal(isFinalUserPuzzleStep({ solutionLineUci: ['e2e4', 'e7e5', 'g1f3'] }, 2), true);
+  assert.equal(
+    isFinalUserPuzzleStep({ solutionLineUci: ['e2e4', 'e7e5', 'g1f3', 'b8c6'] }, 0),
+    false
+  );
+  assert.equal(
+    isFinalUserPuzzleStep({ solutionLineUci: ['e2e4', 'e7e5', 'g1f3', 'b8c6'] }, 2),
+    true
+  );
+  assert.equal(
+    isFinalUserPuzzleStep(
+      { solutionLineUci: ['e2e4', 'e7e5', 'g1f3', 'b8c6', 'f1b5'] },
+      0
+    ),
+    false
+  );
+  assert.equal(
+    isFinalUserPuzzleStep(
+      { solutionLineUci: ['e2e4', 'e7e5', 'g1f3', 'b8c6', 'f1b5'] },
+      2
+    ),
+    false
+  );
+  assert.equal(
+    isFinalUserPuzzleStep(
+      { solutionLineUci: ['e2e4', 'e7e5', 'g1f3', 'b8c6', 'f1b5'] },
+      4
+    ),
+    true
+  );
+});
+
+test('getWhitePerspectiveEvalFromPuzzleCpBefore converts user perspective cpBefore to White perspective', () => {
+  assert.deepEqual(getWhitePerspectiveEvalFromPuzzleCpBefore(170, 'white'), {
+    whiteCp: 170,
+    whiteMate: null,
+  });
+  assert.deepEqual(getWhitePerspectiveEvalFromPuzzleCpBefore(170, 'black'), {
+    whiteCp: -170,
+    whiteMate: null,
+  });
+  assert.deepEqual(getWhitePerspectiveEvalFromPuzzleCpBefore(10000, 'black'), {
+    whiteCp: -10000,
+    whiteMate: -1,
+  });
+});
+
+test('classifyAlternativePuzzleMove accepts strong alternatives on final move as solved_alternative', () => {
+  // User example: White +1.7 -> plays h3 rated +1.9 on final move
+  const betterMove = classifyAlternativePuzzleMove({
+    userColor: 'white',
+    beforeEval: { whiteCp: 170, whiteMate: null },
+    afterEval: { whiteCp: 190, whiteMate: null },
+    isFinalUserMove: true,
+  });
+  assert.equal(betterMove.verdict, 'solved_alternative');
+  assert.equal(betterMove.winLossPct, 0);
+  assert.equal(betterMove.evalLabel, '+1.9');
+  assert.equal(betterMove.missedForcedMate, false);
+  assert.equal(betterMove.allowedForcedMate, false);
+
+  // Black slight drop within <= 4% Win% (-1.7 -> -1.6)
+  const smallDrop = classifyAlternativePuzzleMove({
+    userColor: 'black',
+    beforeEval: { whiteCp: -170, whiteMate: null },
+    afterEval: { whiteCp: -160, whiteMate: null },
+    isFinalUserMove: true,
+  });
+  assert.equal(smallDrop.verdict, 'solved_alternative');
+  assert.ok(smallDrop.winLossPct <= 4);
+  assert.equal(smallDrop.evalLabel, '-1.6');
+
+  // Immediate checkmate solves even when stored line had more moves
+  const mateNow = classifyAlternativePuzzleMove({
+    userColor: 'white',
+    beforeEval: { whiteCp: 500, whiteMate: 3 },
+    afterEval: { whiteCp: 10000, whiteMate: 1 },
+    isFinalUserMove: false,
+    isAfterCheckmate: true,
+  });
+  assert.equal(mateNow.verdict, 'solved_alternative');
+  assert.equal(mateNow.winLossPct, 0);
+});
+
+test('classifyAlternativePuzzleMove returns good_alternative on multi-move puzzles without penalizing', () => {
+  // User example: White +1.7 -> h3 (+1.9) on a multi-move puzzle
+  const whiteGood = classifyAlternativePuzzleMove({
+    userColor: 'white',
+    beforeEval: { whiteCp: 170, whiteMate: null },
+    afterEval: { whiteCp: 190, whiteMate: null },
+    isFinalUserMove: false,
+  });
+  assert.equal(whiteGood.verdict, 'good_alternative');
+  assert.equal(whiteGood.evalLabel, '+1.9');
+  assert.equal(whiteGood.missedForcedMate, false);
+  assert.equal(whiteGood.allowedForcedMate, false);
+
+  // Black perspective strong alternative (-2.0 -> -1.8)
+  const blackGood = classifyAlternativePuzzleMove({
+    userColor: 'black',
+    beforeEval: { whiteCp: -200, whiteMate: null },
+    afterEval: { whiteCp: -180, whiteMate: null },
+    isFinalUserMove: false,
+  });
+  assert.equal(blackGood.verdict, 'good_alternative');
+  assert.equal(blackGood.evalLabel, '-1.8');
+  assert.ok(blackGood.winLossPct <= 4);
+
+  // Maintained forced mate on multi-move puzzle stays strong
+  const keptMate = classifyAlternativePuzzleMove({
+    userColor: 'white',
+    beforeEval: { whiteCp: 10000, whiteMate: 2 },
+    afterEval: { whiteCp: 10000, whiteMate: 4 },
+    isFinalUserMove: false,
+  });
+  assert.equal(keptMate.verdict, 'good_alternative');
+  assert.equal(keptMate.evalLabel, '#4');
+
+  const keptMateFinal = classifyAlternativePuzzleMove({
+    userColor: 'white',
+    beforeEval: { whiteCp: 10000, whiteMate: 2 },
+    afterEval: { whiteCp: 10000, whiteMate: 4 },
+    isFinalUserMove: true,
+  });
+  assert.equal(keptMateFinal.verdict, 'solved_alternative');
+});
+
+test('classifyAlternativePuzzleMove rejects weak alternatives, missed forced mates, allowed mates, and stalemate blunders', () => {
+  // Genuine advantage drop (+2.0 -> +0.5 => Win% loss > 4%)
+  const weakMove = classifyAlternativePuzzleMove({
+    userColor: 'white',
+    beforeEval: { whiteCp: 200, whiteMate: null },
+    afterEval: { whiteCp: 50, whiteMate: null },
+    isFinalUserMove: true,
+  });
+  assert.equal(weakMove.verdict, 'wrong');
+  assert.ok(weakMove.winLossPct > 4);
+
+  // Missed forced mate (even if cp stays huge and Win% diff < 4%)
+  const missedMate = classifyAlternativePuzzleMove({
+    userColor: 'white',
+    beforeEval: { whiteCp: 10000, whiteMate: 3 },
+    afterEval: { whiteCp: 950, whiteMate: null },
+    isFinalUserMove: true,
+  });
+  assert.equal(missedMate.verdict, 'wrong');
+  assert.equal(missedMate.missedForcedMate, true);
+
+  // Allowed opponent forced mate
+  const allowedMate = classifyAlternativePuzzleMove({
+    userColor: 'white',
+    beforeEval: { whiteCp: 120, whiteMate: null },
+    afterEval: { whiteCp: -10000, whiteMate: -2 },
+    isFinalUserMove: false,
+  });
+  assert.equal(allowedMate.verdict, 'wrong');
+  assert.equal(allowedMate.allowedForcedMate, true);
+
+  // Stalemate / draw blunder from winning position
+  const stalemateBlunder = classifyAlternativePuzzleMove({
+    userColor: 'white',
+    beforeEval: { whiteCp: 400, whiteMate: null },
+    afterEval: { whiteCp: 0, whiteMate: null },
+    isFinalUserMove: true,
+    isAfterDraw: true,
+  });
+  assert.equal(stalemateBlunder.verdict, 'wrong');
+  assert.ok(stalemateBlunder.winLossPct > 4);
 });
