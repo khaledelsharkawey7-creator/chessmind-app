@@ -88,6 +88,7 @@ import {
 } from './services/stockfishEngine';
 import { parallelStockfishPool } from './services/parallelAnalysisPool';
 import {
+  mapNativeStatusToTelemetryWorkers,
   nativeBackgroundAnalysis,
   NativeJobStatus,
 } from './services/nativeBackgroundAnalysis';
@@ -104,6 +105,7 @@ import {
   computePerformanceMetrics,
   detectIsMobileDevice,
   getWorkerLimits,
+  isCompletionProgressText,
   prepareNewestFirstQueue,
   resolvePerformancePanelDisplay,
   resolveWorkerCounters,
@@ -607,6 +609,7 @@ export default function App() {
     void nativeBackgroundAnalysis.stop(true);
     setIsPaused(false);
     setIsAnalyzing(false);
+    setCompletionToast(null);
     setAutoResumeBanner(null);
     setProgressText(
       isAr
@@ -627,15 +630,6 @@ export default function App() {
     );
     if (overallTotal <= 0) return;
 
-    const workerStatus: 'analyzing' | 'paused' | 'done' | 'idle' =
-      status.state === 'running'
-        ? 'analyzing'
-        : status.state === 'paused'
-        ? 'paused'
-        : status.state === 'completed'
-        ? 'done'
-        : 'idle';
-
     const ctx = nativeSessionCtxRef.current;
     const elapsedMs =
       typeof status.elapsedMs === 'number' && status.elapsedMs > 0
@@ -644,32 +638,24 @@ export default function App() {
         ? Math.max(0, Date.now() - ctx.startedAtMs)
         : 0;
 
+    const configured = clampWorkerCount(
+      status.configuredWorkers ?? workerCountRef.current,
+      workerLimits.maxWorkers
+    );
+    const mappedWorkers = mapNativeStatusToTelemetryWorkers(status, configured);
+
     const snapshot = computePerformanceMetrics({
       analyzedCount: status.overallCompleted ?? status.completedCount ?? 0,
       totalCount: overallTotal,
       elapsedMs,
-      configuredWorkers: clampWorkerCount(
-        workerCountRef.current,
-        workerLimits.maxWorkers
-      ),
+      configuredWorkers: configured,
       cacheEnabled: Boolean(ctx?.useCache),
       cacheHits: status.cacheHits ?? 0,
       cacheMisses: status.cacheMisses ?? 0,
       engineId: status.engineId || 'Stockfish ARM64',
       hashMb: status.hashMb || 32,
       depth: status.depth || ctx?.depth || stockfishDepth,
-      workers: [
-        {
-          workerId: 1,
-          status: workerStatus,
-          gameId: status.currentGameId || null,
-          ply: status.currentPly ?? 0,
-          totalPlies: status.currentTotalPlies ?? 0,
-          nps: status.lastNps ?? 0,
-          positionsDone: status.currentPly ?? 0,
-          cacheHits: status.cacheHits ?? 0,
-        },
-      ],
+      workers: mappedWorkers,
     });
     setAnalysisTelemetry(snapshot);
   };
@@ -905,6 +891,7 @@ export default function App() {
           isPausedRef.current = pausedNow;
           setIsPaused(pausedNow);
           setIsAnalyzing(true);
+          setCompletionToast(null);
           const totalCount =
             ctx?.totalInitial || status.overallTotal || status.totalCount || 1;
           const doneCount =
@@ -912,6 +899,28 @@ export default function App() {
           setTotalToAnalyze(totalCount);
           setCompletedCount(doneCount);
           applyNativeTelemetrySnapshot(status);
+          const activeWorkerCount = Math.max(
+            1,
+            Math.min(
+              workerLimits.maxWorkers,
+              status.activeWorkers || status.configuredWorkers || workerCountRef.current || 1
+            )
+          );
+          const activeDepthVal = status.depth || ctx?.depth || stockfishDepth;
+          const syncAr = languageRef.current === 'ar';
+          setProgressText((prev) => {
+            if (!prev || isCompletionProgressText(prev)) {
+              if (pausedNow) {
+                return syncAr
+                  ? `تم إيقاف Stockfish الأصلي مؤقتاً (${doneCount}/${totalCount}).`
+                  : `Native Stockfish paused (${doneCount}/${totalCount}).`;
+              }
+              return syncAr
+                ? `جاري تشغيل Stockfish الأصلي (ARM64 · ${activeWorkerCount} عمال متوازين · عمق ${activeDepthVal}) لتحليل ${totalCount} مباراة...`
+                : `Running Native ARM64 Stockfish (${activeWorkerCount} parallel workers · Depth ${activeDepthVal}) on ${totalCount} games...`;
+            }
+            return prev;
+          });
 
           latestOutcome = {
             nativeJobActive: true,
@@ -919,6 +928,17 @@ export default function App() {
             consumedCount: totalConsumed,
           };
         } else {
+          const matchesTrackedJob =
+            !ctx || !status?.jobId || status.jobId === ctx.jobId;
+          if (!matchesTrackedJob) {
+            latestOutcome = {
+              nativeJobActive: false,
+              isPaused: false,
+              consumedCount: totalConsumed,
+            };
+            continue;
+          }
+
           if (status && status.overallTotal > 0 && isNativeBatchActiveRef.current) {
             applyNativeTelemetrySnapshot(status);
           }
@@ -938,6 +958,7 @@ export default function App() {
               nativeSessionCtxRef.current = null;
               setAutoResumeBanner(null);
               setIsAnalyzing(false);
+              setCompletionToast(null);
               setProgressText(
                 languageRef.current === 'ar'
                   ? 'تم إيقاف جلسة التحليل في الخلفية.'
@@ -1009,20 +1030,27 @@ export default function App() {
     let removeNativeListeners: (() => void) | null = null;
     let capAppListener: { remove?: () => Promise<void> } | null = null;
 
+    const matchesCurrentNativeJob = (eventJobId?: string) => {
+      const tracked = nativeSessionCtxRef.current?.jobId;
+      if (!tracked || !eventJobId) return true;
+      return eventJobId === tracked;
+    };
+
     void nativeBackgroundAnalysis
       .addListeners({
         onProgress: (status) => {
-          if (disposed) return;
+          if (disposed || !matchesCurrentNativeJob(status.jobId)) return;
           if (status.state === 'running' || status.state === 'paused') {
+            setCompletionToast(null);
             applyNativeTelemetrySnapshot(status);
           }
         },
-        onGameCompleted: () => {
-          if (disposed) return;
+        onGameCompleted: (event) => {
+          if (disposed || !matchesCurrentNativeJob(event?.jobId)) return;
           void syncNativeAnalysisState();
         },
-        onBatchFinished: () => {
-          if (disposed) return;
+        onBatchFinished: (status) => {
+          if (disposed || !matchesCurrentNativeJob(status?.jobId)) return;
           void syncNativeAnalysisState();
         },
         onAppStateChange: ({ isActive }) => {
@@ -1129,6 +1157,9 @@ export default function App() {
       '';
 
     cancelRequestedRef.current = false;
+    setCompletionToast(null);
+    setIsPerfBannerDismissed(false);
+    setProgressText('');
     setIsAnalyzing(true);
     setIsPaused(false);
     isPausedRef.current = false;
@@ -1272,6 +1303,26 @@ export default function App() {
           rawMap.set(rg.gameId, rg);
         }
 
+        const nativeEffectiveWorkers = Math.max(
+          1,
+          Math.min(
+            activeWorkers,
+            nativeCaps.maxWorkers ?? 4,
+            nativeEngineQueue.length
+          )
+        );
+        const cpuCores = Math.max(1, nativeCaps.cpuCores ?? nativeCaps.threads * 2);
+        const threadsPerWorker = Math.max(
+          1,
+          Math.min(2, Math.floor(cpuCores / nativeEffectiveWorkers))
+        );
+        const hashMbPerWorker =
+          nativeEffectiveWorkers <= 1
+            ? 32
+            : nativeEffectiveWorkers === 2
+            ? 24
+            : 16;
+
         nativeSessionCtxRef.current = {
           jobId,
           username: activeUsername,
@@ -1292,10 +1343,10 @@ export default function App() {
           startAr
             ? `${
                 options?.isAutoResumed ? '[استكمال تلقائي] ' : ''
-              }جاري تشغيل Stockfish الأصلي (ARM64 · ${nativeCaps.threads} خيوط · عمق ${activeDepth}) في خدمة أندرويد مستقلة لتحليل ${totalInitial} مباراة...`
+              }جاري تشغيل Stockfish الأصلي (ARM64 · ${nativeEffectiveWorkers} عمال متوازين · عمق ${activeDepth}) في خدمة أندرويد مستقلة لتحليل ${totalInitial} مباراة...`
             : `${
                 options?.isAutoResumed ? '[Auto-Resume] ' : ''
-              }Running Native ARM64 Stockfish (${nativeCaps.threads} threads · Depth ${activeDepth}) in Android Foreground Service on ${totalInitial} games...`
+              }Running Native ARM64 Stockfish (${nativeEffectiveWorkers} parallel workers · Depth ${activeDepth}) in Android Foreground Service on ${totalInitial} games...`
         );
 
         applyNativeTelemetrySnapshot({
@@ -1307,14 +1358,27 @@ export default function App() {
           overallCompleted: cloudEvalGames.length,
           overallTotal: totalInitial,
           depth: activeDepth,
-          threads: nativeCaps.threads,
-          hashMb: nativeCaps.hashMb,
+          configuredWorkers: activeWorkers,
+          activeWorkers: nativeEffectiveWorkers,
+          threads: threadsPerWorker,
+          hashMb: hashMbPerWorker,
           engineId: 'Stockfish ARM64',
           currentGameId: nativeEngineQueue[0]?.gameId || '',
           currentPly: 0,
           currentTotalPlies: 0,
           lastNps: 0,
+          totalNps: 0,
           elapsedMs: 0,
+          workers: Array.from({ length: nativeEffectiveWorkers }, (_, idx) => ({
+            workerId: idx + 1,
+            state: 'booting' as const,
+            gameId: nativeEngineQueue[idx]?.gameId || '',
+            ply: 0,
+            totalPlies: 0,
+            nps: 0,
+            cacheHits: 0,
+            cacheMisses: 0,
+          })),
         });
 
         await nativeBackgroundAnalysis.submitAndStartNativeBatch({
@@ -1324,6 +1388,7 @@ export default function App() {
           completedOffset: cloudEvalGames.length,
           overallTotal: totalInitial,
           usePositionCache: activeUseCache,
+          workerCount: activeWorkers,
           language: languageRef.current,
         });
 
@@ -1661,6 +1726,9 @@ export default function App() {
 
     setApiErrorBanner(null);
     setSyncNotification(null);
+    setCompletionToast(null);
+    setIsPerfBannerDismissed(false);
+    setProgressText('');
     setIsAnalyzing(true);
 
     const combinedRaw: RawLichessGameInput[] = [];
@@ -1771,6 +1839,9 @@ export default function App() {
       await saveMetaValue('last_chesscom_username', cleanChessCom);
 
     setApiErrorBanner(null);
+    setCompletionToast(null);
+    setIsPerfBannerDismissed(false);
+    setProgressText('');
     setIsAnalyzing(true);
 
     const dbGames = await getAllGamesFromDb();
@@ -1895,6 +1966,7 @@ export default function App() {
     await nativeBackgroundAnalysis.stop(true);
     setIsPaused(false);
     setIsAnalyzing(false);
+    setCompletionToast(null);
     setAutoResumeBanner(null);
     setSyncNotification(null);
     setImportSummary(null);
@@ -1934,6 +2006,8 @@ export default function App() {
     parallelStockfishPool.terminateAll();
     await nativeBackgroundAnalysis.stop(true);
     setIsPaused(false);
+    setCompletionToast(null);
+    setIsPerfBannerDismissed(false);
     setAutoResumeBanner(null);
     setSyncNotification(null);
     setImportSummary(null);
@@ -2046,6 +2120,9 @@ export default function App() {
       await saveMetaValue('last_username', parsedRaw[0].username);
     }
 
+    setCompletionToast(null);
+    setIsPerfBannerDismissed(false);
+    setProgressText('');
     await processRawGamesBatch(parsedRaw);
   };
 
@@ -4483,7 +4560,7 @@ export default function App() {
       {/* ===================================================================== */}
       {/* BATCH ANALYSIS COMPLETION TOAST                                       */}
       {/* ===================================================================== */}
-      {completionToast && (
+      {completionToast && !isAnalyzing && (
         <div
           role="status"
           aria-live="polite"

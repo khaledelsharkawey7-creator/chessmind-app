@@ -36,6 +36,7 @@ import org.json.JSONObject;
 public final class NativeStockfishEngine {
 
     public static final int MOBILE_HASH_MB = 32;
+    public static final int MAX_NATIVE_WORKERS = 4;
 
     private static final String EOF_MARKER = "__CHESSMIND_UCI_EOF__";
     private static final long INIT_TIMEOUT_MS = 8000L;
@@ -183,6 +184,8 @@ public final class NativeStockfishEngine {
     private final File binaryFile;
     private final File workDir;
     private final int threads;
+    private final int hashMb;
+    private final int workerId;
     private final boolean usePositionCache;
     private final Map<String, EvalResult> positionCache;
 
@@ -199,9 +202,29 @@ public final class NativeStockfishEngine {
     private int cacheMisses = 0;
 
     public NativeStockfishEngine(File binaryFile, File workDir, boolean usePositionCache) {
+        this(
+            binaryFile,
+            workDir,
+            usePositionCache,
+            computeSafeThreadsForWorkers(1),
+            computeSafeHashMbForWorkers(1),
+            1
+        );
+    }
+
+    public NativeStockfishEngine(
+        File binaryFile,
+        File workDir,
+        boolean usePositionCache,
+        int threads,
+        int hashMb,
+        int workerId
+    ) {
         this.binaryFile = binaryFile;
         this.workDir = workDir;
-        this.threads = computeSafeThreads();
+        this.threads = Math.max(1, Math.min(2, threads));
+        this.hashMb = Math.max(8, Math.min(MOBILE_HASH_MB, hashMb));
+        this.workerId = Math.max(1, workerId);
         this.usePositionCache = usePositionCache;
         this.positionCache = new LinkedHashMap<String, EvalResult>(256, 0.75f, true) {
             @Override
@@ -211,9 +234,29 @@ public final class NativeStockfishEngine {
         };
     }
 
+    public static int clampWorkerCount(int requested) {
+        return Math.max(1, Math.min(MAX_NATIVE_WORKERS, requested));
+    }
+
     public static int computeSafeThreads() {
-        int cores = Runtime.getRuntime().availableProcessors();
-        return Math.max(1, Math.min(2, cores / 2));
+        return computeSafeThreadsForWorkers(1);
+    }
+
+    public static int computeSafeThreadsForWorkers(int workerCount) {
+        int safeWorkers = clampWorkerCount(workerCount);
+        int cores = Math.max(1, Runtime.getRuntime().availableProcessors());
+        return Math.max(1, Math.min(2, cores / safeWorkers));
+    }
+
+    public static int computeSafeHashMbForWorkers(int workerCount) {
+        int safeWorkers = clampWorkerCount(workerCount);
+        if (safeWorkers <= 1) {
+            return MOBILE_HASH_MB;
+        }
+        if (safeWorkers == 2) {
+            return 24;
+        }
+        return 16;
     }
 
     public static File resolveStockfishBinary(Context context) {
@@ -240,7 +283,11 @@ public final class NativeStockfishEngine {
     }
 
     public int getHashMb() {
-        return MOBILE_HASH_MB;
+        return hashMb;
+    }
+
+    public int getWorkerId() {
+        return workerId;
     }
 
     public String getEngineId() {
@@ -306,7 +353,7 @@ public final class NativeStockfishEngine {
             } finally {
                 queue.offer(EOF_MARKER);
             }
-        }, "ChessMind-Stockfish-Stdout");
+        }, "ChessMind-Stockfish-W" + workerId);
         reader.setDaemon(true);
         reader.start();
 
@@ -357,7 +404,7 @@ public final class NativeStockfishEngine {
             }
 
             sendCommand("setoption name Threads value " + threads);
-            sendCommand("setoption name Hash value " + MOBILE_HASH_MB);
+            sendCommand("setoption name Hash value " + hashMb);
             if (supportedOptions.contains("uci_analysemode")) {
                 sendCommand("setoption name UCI_AnalyseMode value true");
             }
@@ -1089,7 +1136,7 @@ public final class NativeStockfishEngine {
         } else {
             normFen = fen.trim();
         }
-        return "d" + depth + "|t" + threads + "|h" + MOBILE_HASH_MB + "|mpv" + multiPv + "|" + normFen;
+        return "d" + depth + "|t" + threads + "|h" + hashMb + "|mpv" + multiPv + "|" + normFen;
     }
 
     private static boolean isBlackTurnFromFen(String fen) {

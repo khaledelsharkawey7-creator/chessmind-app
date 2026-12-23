@@ -157,17 +157,16 @@ jobs:
             echo "ERROR: Could not read version from package.json" >&2
             exit 1
           fi
-          # v1.0.7 shipped with versionCode 17 (run #7) and v1.1.0 accidentally regressed to 16 (run #8).
-          # Guarantee strictly monotonic versionCode >= 18 on run #9 and beyond.
-          BASE_VERSION_CODE=18
+          # Guarantee strictly monotonic versionCode >= 19 on run #10 and beyond (v1.2.0 shipped as 18).
+          BASE_VERSION_CODE=19
           RUN_VERSION_CODE=$((9 + GITHUB_RUN_NUMBER))
           if [ "$RUN_VERSION_CODE" -gt "$BASE_VERSION_CODE" ]; then
             VERSION_CODE="$RUN_VERSION_CODE"
           else
             VERSION_CODE="$BASE_VERSION_CODE"
           fi
-          if [ "$VERSION_CODE" -le 17 ]; then
-            echo "ERROR: versionCode ($VERSION_CODE) must be strictly > 17 (highest previous release)" >&2
+          if [ "$VERSION_CODE" -le 18 ]; then
+            echo "ERROR: versionCode ($VERSION_CODE) must be strictly > 18 (highest previous release)" >&2
             exit 1
           fi
           echo "Resolved release version: v${VERSION_NAME} (versionCode ${VERSION_CODE})"

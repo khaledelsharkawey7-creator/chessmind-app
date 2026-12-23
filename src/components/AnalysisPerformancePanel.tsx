@@ -18,6 +18,7 @@ import {
   formatEtaDuration,
   formatNps,
   PerformancePanelMode,
+  resolveVisibleProgressText,
 } from '../utils/analysisPoolConfig';
 
 interface AnalysisPerformancePanelProps {
@@ -82,6 +83,10 @@ export const AnalysisPerformancePanel: React.FC<AnalysisPerformancePanelProps> =
       : isAnalyzing
       ? Math.max(0, Math.min(maxWorkers, telemetry?.activeWorkers ?? 0))
       : 0;
+  const visibleProgressText = resolveVisibleProgressText(
+    progressText,
+    isAnalyzing
+  );
 
   const renderDetailedBody = (showHeader: boolean) => (
     <div
@@ -187,7 +192,7 @@ export const AnalysisPerformancePanel: React.FC<AnalysisPerformancePanelProps> =
       </div>
 
       {/* Idle placeholder inside Accounts & Fetch when no session has run yet */}
-      {!isAnalyzing && !telemetry && !progressText && (
+      {!isAnalyzing && !telemetry && !visibleProgressText && (
         <div className="text-xs text-[var(--cm-text-muted)] flex items-center gap-2">
           <Cpu className="w-3.5 h-3.5 text-[var(--cm-accent)] shrink-0" />
           <span>
@@ -219,10 +224,10 @@ export const AnalysisPerformancePanel: React.FC<AnalysisPerformancePanelProps> =
       )}
 
       {/* Status text + progress bar */}
-      {progressText && (
+      {visibleProgressText && (
         <div className="text-xs text-[var(--cm-text-muted)] flex items-center gap-2">
           <Cpu className="w-3.5 h-3.5 text-[var(--cm-accent)] shrink-0" />
-          <span className="[overflow-wrap:anywhere]">{progressText}</span>
+          <span className="[overflow-wrap:anywhere]">{visibleProgressText}</span>
         </div>
       )}
 

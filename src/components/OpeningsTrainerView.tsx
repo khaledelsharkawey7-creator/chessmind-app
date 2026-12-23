@@ -31,15 +31,15 @@ import {
 import { AnalyzedGame, AppLanguage, PlayerColor } from '../types/chess';
 import {
   computeFamilyProgress,
-  filterFamilyVariations,
-  getFamiliesForFirstMoveGroup,
+  getFamiliesForSide,
+  getFamiliesForSideAndGroup,
   getOpeningFamilyById,
   OPENING_COURSES,
   OPENING_FIRST_MOVE_GROUPS,
-  OpeningColorFilter,
   OpeningCourse,
   OpeningFirstMoveGroup,
   OpeningMoveStyle,
+  OpeningSide,
 } from '../data/openings';
 import {
   clearActiveAdoptedCourse,
@@ -240,9 +240,9 @@ export const OpeningsTrainerView: React.FC<OpeningsTrainerViewProps> = ({
 
   // Screen & 3-level catalog navigation state
   const [screen, setScreen] = useState<TrainerScreen>('catalog');
+  const [selectedSide, setSelectedSide] = useState<OpeningSide>('white');
   const [selectedFirstMoveGroup, setSelectedFirstMoveGroup] =
     useState<OpeningFirstMoveGroup>('e4');
-  const [colorFilter, setColorFilter] = useState<OpeningColorFilter>('all');
   const [selectedFamilyId, setSelectedFamilyId] = useState<string | null>(null);
   const [selectedCourseId, setSelectedCourseId] = useState<string | null>(null);
 
@@ -1599,12 +1599,14 @@ export const OpeningsTrainerView: React.FC<OpeningsTrainerViewProps> = ({
   // =========================================================================
   if (screen === 'catalog' || !activeCompiledCourse) {
     const viewingCourse = selectedCourseId ? activeCompiledCourse : null;
-    const familiesInActiveGroup = getFamiliesForFirstMoveGroup(
+    const familiesInActiveGroup = getFamiliesForSideAndGroup(
+      selectedSide,
       selectedFirstMoveGroup
     );
     const activeGroupMeta =
       OPENING_FIRST_MOVE_GROUPS.find((g) => g.id === selectedFirstMoveGroup) ??
       OPENING_FIRST_MOVE_GROUPS[0];
+    const activeGroupCopy = activeGroupMeta[selectedSide];
 
     const resolveFamilyVariations = (variationIds: readonly string[]) =>
       variationIds
@@ -1614,25 +1616,18 @@ export const OpeningsTrainerView: React.FC<OpeningsTrainerViewProps> = ({
     const visibleFamilies = familiesInActiveGroup
       .map((family) => {
         const allVariations = resolveFamilyVariations(family.variationIds);
-        const filteredVariations = filterFamilyVariations(
+        return {
+          family,
           allVariations,
-          colorFilter
-        );
-        return { family, allVariations, filteredVariations };
+          filteredVariations: allVariations,
+        };
       })
       .filter((entry) => entry.filteredVariations.length > 0);
 
     const activeFamilyAllVariations = activeFamily
       ? resolveFamilyVariations(activeFamily.variationIds)
       : [];
-    const activeFamilyFilteredVariations = filterFamilyVariations(
-      activeFamilyAllVariations,
-      colorFilter
-    );
-    const activeFamilyVariationsToRender =
-      activeFamilyFilteredVariations.length > 0
-        ? activeFamilyFilteredVariations
-        : activeFamilyAllVariations;
+    const activeFamilyVariationsToRender = activeFamilyAllVariations;
 
     const formatVariationsCount = (count: number) => {
       if (!isAr) {
@@ -1870,15 +1865,80 @@ export const OpeningsTrainerView: React.FC<OpeningsTrainerViewProps> = ({
               </div>
             )}
 
-            {/* Level 1 Filter Bar: 1. e4 / 1. d4 / 1. c4 + Color Filter */}
+            {/* Level 1 Filter Bar: Color-First (White/Black) + Context-Aware Opening Groups */}
             <section
               data-testid="openings-level1-bar"
-              className="p-3 sm:p-4 rounded-xl border border-[var(--cm-border)] bg-[var(--cm-surface)] shadow-xs flex flex-wrap items-center justify-between gap-3"
+              className="p-3 sm:p-4 rounded-xl border border-[var(--cm-border)] bg-[var(--cm-surface)] shadow-xs space-y-3"
             >
+              {/* Row 1: Top-Level Side Selector */}
+              <div
+                role="tablist"
+                aria-label={isAr ? 'اختر لون اللعب' : 'Choose your side'}
+                className="grid grid-cols-2 gap-1.5 p-1 rounded-xl border border-[var(--cm-border)] bg-[var(--cm-surface-alt)]"
+              >
+                {(
+                  [
+                    {
+                      id: 'white' as const,
+                      ar: 'تلعب بالأبيض',
+                      en: 'Play as White',
+                      piece: 'wN',
+                    },
+                    {
+                      id: 'black' as const,
+                      ar: 'تلعب بالأسود',
+                      en: 'Play as Black',
+                      piece: 'bN',
+                    },
+                  ] as const
+                ).map((sideOpt) => {
+                  const isActive = selectedSide === sideOpt.id;
+                  const sideCount = getFamiliesForSide(sideOpt.id).reduce(
+                    (sum, fam) =>
+                      sum + resolveFamilyVariations(fam.variationIds).length,
+                    0
+                  );
+                  return (
+                    <button
+                      key={sideOpt.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={isActive}
+                      data-testid={`opening-side-tab-${sideOpt.id}`}
+                      onClick={() => setSelectedSide(sideOpt.id)}
+                      className={`cm-press flex items-center justify-center gap-2 px-3 py-2.5 rounded-lg text-xs sm:text-sm font-extrabold transition-colors ${
+                        isActive
+                          ? 'bg-[var(--accent)] text-[var(--accent-text)] shadow-xs'
+                          : 'text-[var(--cm-text)] hover:bg-[var(--cm-card-elevated)]'
+                      }`}
+                    >
+                      <span className="cm-board-isolated w-5 h-5 shrink-0 inline-flex items-center justify-center rounded-sm bg-[var(--cm-board-light)]/90 border border-black/15 p-0.5">
+                        <ChessPieceSvg piece={sideOpt.piece} />
+                      </span>
+                      <span>{sideOpt[language]}</span>
+                      <span
+                        className={`px-1.5 py-0.5 rounded-full font-mono text-[10px] font-bold ${
+                          isActive
+                            ? 'bg-black/15 text-[var(--accent-text)]'
+                            : 'bg-[var(--cm-surface)] text-[var(--cm-text-muted)] border border-[var(--cm-border)]'
+                        }`}
+                      >
+                        {sideCount}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Row 2: Context-Aware Opening Group Pills */}
               <div className="flex flex-wrap items-center gap-2">
                 {OPENING_FIRST_MOVE_GROUPS.map((group) => {
                   const isActive = group.id === selectedFirstMoveGroup;
-                  const groupFamilies = getFamiliesForFirstMoveGroup(group.id);
+                  const copy = group[selectedSide];
+                  const groupFamilies = getFamiliesForSideAndGroup(
+                    selectedSide,
+                    group.id
+                  );
                   const variationCount = groupFamilies.reduce(
                     (sum, fam) =>
                       sum + resolveFamilyVariations(fam.variationIds).length,
@@ -1893,55 +1953,22 @@ export const OpeningsTrainerView: React.FC<OpeningsTrainerViewProps> = ({
                       onClick={() => setSelectedFirstMoveGroup(group.id)}
                       className={`cm-press inline-flex items-center gap-2 px-3.5 py-2 rounded-xl border text-xs font-extrabold transition-colors ${
                         isActive
-                          ? 'bg-[var(--accent)] text-[var(--accent-text)] border-[var(--accent)] shadow-xs'
+                          ? 'bg-[var(--cm-card-elevated)] text-[var(--accent)] border-[var(--accent)] shadow-xs'
                           : 'bg-[var(--cm-surface-alt)] text-[var(--cm-text)] border-[var(--cm-border)] hover:border-[var(--accent)]'
                       }`}
                     >
-                      <span dir="ltr" className="font-mono text-sm">
-                        {group.moveLabel}
+                      <span className="font-mono text-xs sm:text-sm">
+                        {copy.moveLabel[language]}
                       </span>
                       <span
                         className={`px-1.5 py-0.5 rounded-full font-mono text-[10px] font-bold ${
                           isActive
-                            ? 'bg-black/15 text-[var(--accent-text)]'
+                            ? 'bg-[var(--accent-soft)] text-[var(--accent)] border border-[var(--accent-border)]'
                             : 'bg-[var(--cm-surface)] text-[var(--cm-text-muted)] border border-[var(--cm-border)]'
                         }`}
                       >
                         {variationCount}
                       </span>
-                    </button>
-                  );
-                })}
-              </div>
-
-              {/* Optional Color Quick Filter */}
-              <div
-                role="group"
-                aria-label={isAr ? 'تصفية حسب اللون' : 'Filter by color'}
-                className="flex items-center gap-1 p-1 rounded-xl border border-[var(--cm-border)] bg-[var(--cm-surface-alt)]"
-              >
-                {(
-                  [
-                    { id: 'all', ar: 'الكل', en: 'All' },
-                    { id: 'white', ar: 'الأبيض', en: 'White' },
-                    { id: 'black', ar: 'الأسود', en: 'Black' },
-                  ] as const
-                ).map((opt) => {
-                  const isActive = colorFilter === opt.id;
-                  return (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      data-testid={`color-filter-${opt.id}`}
-                      aria-pressed={isActive}
-                      onClick={() => setColorFilter(opt.id)}
-                      className={`cm-press px-2.5 py-1 rounded-lg text-[11px] font-bold transition-colors ${
-                        isActive
-                          ? 'bg-[var(--cm-card-elevated)] text-[var(--accent)] shadow-2xs border border-[var(--accent-border)]'
-                          : 'text-[var(--cm-text-muted)] hover:text-[var(--cm-text)] border border-transparent'
-                      }`}
-                    >
-                      {opt[language]}
                     </button>
                   );
                 })}
@@ -1952,13 +1979,13 @@ export const OpeningsTrainerView: React.FC<OpeningsTrainerViewProps> = ({
             <div className="px-1 flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h2 className="text-sm font-extrabold text-[var(--cm-text)]">
-                  <span dir="ltr" className="font-mono text-[var(--accent)]">
-                    {activeGroupMeta.moveLabel}
+                  <span className="font-mono text-[var(--accent)]">
+                    {activeGroupCopy.moveLabel[language]}
                   </span>{' '}
-                  <span>— {activeGroupMeta.title[language]}</span>
+                  <span>— {activeGroupCopy.title[language]}</span>
                 </h2>
                 <p className="text-xs text-[var(--cm-text-muted)]">
-                  {activeGroupMeta.description[language]}
+                  {activeGroupCopy.description[language]}
                 </p>
               </div>
             </div>
@@ -1971,15 +1998,15 @@ export const OpeningsTrainerView: React.FC<OpeningsTrainerViewProps> = ({
               >
                 <p className="text-sm font-bold text-[var(--cm-text)]">
                   {isAr
-                    ? `لا توجد عائلات افتتاحية باللون المحدد ضمن ${activeGroupMeta.moveLabel}.`
-                    : `No opening families match the selected color under ${activeGroupMeta.moveLabel}.`}
+                    ? `لا توجد عائلات افتتاحية ضمن ${activeGroupCopy.moveLabel.ar}.`
+                    : `No opening families found under ${activeGroupCopy.moveLabel.en}.`}
                 </p>
                 <button
                   type="button"
-                  onClick={() => setColorFilter('all')}
+                  onClick={() => setSelectedFirstMoveGroup('e4')}
                   className="cm-press inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[var(--accent)] text-[var(--accent-text)] text-xs font-bold hover:opacity-90"
                 >
-                  <span>{isAr ? 'عرض الكل' : 'Show All'}</span>
+                  <span>{isAr ? 'العودة إلى 1. e4' : 'Back to 1. e4'}</span>
                 </button>
               </div>
             ) : (

@@ -32,8 +32,12 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -66,15 +70,55 @@ public class AnalysisForegroundService extends Service {
         void onNativeBatchFinished(JSONObject payload);
     }
 
+    private static final class WorkerState {
+        final int workerId;
+        volatile String state; // "booting" | "analyzing" | "paused" | "idle" | "done" | "error"
+        volatile String gameId;
+        volatile int ply;
+        volatile int totalPlies;
+        volatile long nps;
+        volatile int cacheHits;
+        volatile int cacheMisses;
+        volatile String engineId;
+
+        WorkerState(int workerId) {
+            this.workerId = workerId;
+            this.state = "booting";
+            this.gameId = "";
+            this.ply = 0;
+            this.totalPlies = 0;
+            this.nps = 0L;
+            this.cacheHits = 0;
+            this.cacheMisses = 0;
+            this.engineId = "Stockfish ARM64";
+        }
+
+        JSONObject toJson() throws JSONException {
+            JSONObject obj = new JSONObject();
+            obj.put("workerId", workerId);
+            obj.put("state", state != null ? state : "idle");
+            obj.put("gameId", gameId != null ? gameId : "");
+            obj.put("ply", Math.max(0, ply));
+            obj.put("totalPlies", Math.max(0, totalPlies));
+            obj.put("nps", Math.max(0L, nps));
+            obj.put("cacheHits", Math.max(0, cacheHits));
+            obj.put("cacheMisses", Math.max(0, cacheMisses));
+            obj.put("engineId", engineId != null ? engineId : "Stockfish ARM64");
+            return obj;
+        }
+    }
+
     private static final AtomicLong RUN_GENERATION = new AtomicLong(0L);
     private static final Object PAUSE_LOCK = new Object();
     private static final Object FILE_IO_LOCK = new Object();
+    private static final Object ACTIVE_ENGINES_LOCK = new Object();
+    private static final List<NativeStockfishEngine> ACTIVE_NATIVE_ENGINES = new ArrayList<>();
 
     private static volatile boolean legacyRunning = false;
     private static volatile boolean nativeBatchRunning = false;
     private static volatile boolean nativeBatchPaused = false;
     private static volatile AnalysisForegroundService activeInstance = null;
-    private static volatile NativeStockfishEngine activeNativeEngine = null;
+    private static volatile List<WorkerState> activeWorkerStates = new ArrayList<>();
     private static volatile ServiceEventListener eventListener = null;
 
     private static volatile int latestCurrent = 0;
@@ -191,8 +235,19 @@ public class AnalysisForegroundService extends Service {
         int totalGames = Math.max(1, meta.optInt("totalGames", 1));
         int completedOffset = Math.max(0, meta.optInt("completedOffset", 0));
         int overallTotal = Math.max(totalGames + completedOffset, meta.optInt("overallTotal", totalGames + completedOffset));
+        int configuredWorkers = NativeStockfishEngine.clampWorkerCount(meta.optInt("workerCount", 2));
+        int effectiveWorkers = Math.max(1, Math.min(configuredWorkers, totalGames));
+        int threadsPerWorker = NativeStockfishEngine.computeSafeThreadsForWorkers(effectiveWorkers);
+        int hashMbPerWorker = NativeStockfishEngine.computeSafeHashMbForWorkers(effectiveWorkers);
+        meta.put("workerCount", configuredWorkers);
         String lang = meta.optString("language", "ar");
         boolean isAr = !"en".equalsIgnoreCase(lang);
+
+        List<WorkerState> initialWorkers = new ArrayList<>(effectiveWorkers);
+        for (int i = 1; i <= effectiveWorkers; i++) {
+            initialWorkers.add(new WorkerState(i));
+        }
+        activeWorkerStates = initialWorkers;
 
         synchronized (FILE_IO_LOCK) {
             File jobDir = getJobDir(appContext);
@@ -211,33 +266,32 @@ public class AnalysisForegroundService extends Service {
             File metaFile = new File(jobDir, ACTIVE_META_FILE);
             writeJsonAtomically(metaFile, meta);
 
-            JSONObject initialStatus = new JSONObject();
-            initialStatus.put("jobId", jobId);
-            initialStatus.put("state", "running");
-            initialStatus.put("nativeEngineAvailable", true);
-            initialStatus.put("completedCount", 0);
-            initialStatus.put("totalCount", totalGames);
-            initialStatus.put("overallCompleted", completedOffset);
-            initialStatus.put("overallTotal", overallTotal);
-            initialStatus.put("depth", depth);
-            initialStatus.put("threads", NativeStockfishEngine.computeSafeThreads());
-            initialStatus.put("hashMb", NativeStockfishEngine.MOBILE_HASH_MB);
-            initialStatus.put("engineId", "Stockfish ARM64");
-            initialStatus.put("currentGameId", "");
-            initialStatus.put("currentPly", 0);
-            initialStatus.put("currentTotalPlies", 0);
-            initialStatus.put("lastNps", 0);
-            initialStatus.put("cacheHits", 0);
-            initialStatus.put("cacheMisses", 0);
-            initialStatus.put("startedAtMs", System.currentTimeMillis());
-            initialStatus.put("updatedAtMs", System.currentTimeMillis());
-            initialStatus.put("elapsedMs", 0);
-            initialStatus.put("language", isAr ? "ar" : "en");
-            initialStatus.put("errorMessage", "");
+            JSONObject initialStatus = buildMultiWorkerStatusJson(
+                jobId,
+                "running",
+                0,
+                totalGames,
+                completedOffset,
+                overallTotal,
+                depth,
+                configuredWorkers,
+                threadsPerWorker,
+                hashMbPerWorker,
+                "Stockfish ARM64",
+                initialWorkers,
+                System.currentTimeMillis(),
+                0L,
+                isAr ? "ar" : "en",
+                ""
+            );
             writeStatusAtomically(appContext, initialStatus);
         }
 
         ensureChannels(appContext);
+        NotificationManager manager = appContext.getSystemService(NotificationManager.class);
+        if (manager != null) {
+            manager.cancel(COMPLETE_NOTIFICATION_ID);
+        }
         latestCurrent = completedOffset;
         latestTotal = overallTotal;
         latestTitle = formatProgressTitle(isAr, completedOffset, overallTotal);
@@ -262,6 +316,18 @@ public class AnalysisForegroundService extends Service {
             return;
         }
         nativeBatchPaused = paused;
+        List<WorkerState> snapshot = activeWorkerStates;
+        for (WorkerState ws : snapshot) {
+            if (paused) {
+                if ("analyzing".equals(ws.state) || "booting".equals(ws.state)) {
+                    ws.state = "paused";
+                }
+            } else {
+                if ("paused".equals(ws.state)) {
+                    ws.state = ws.gameId != null && !ws.gameId.isEmpty() ? "analyzing" : "booting";
+                }
+            }
+        }
         synchronized (PAUSE_LOCK) {
             PAUSE_LOCK.notifyAll();
         }
@@ -282,6 +348,7 @@ public class AnalysisForegroundService extends Service {
                 if (status != null) {
                     status.put("state", paused ? "paused" : "running");
                     status.put("updatedAtMs", System.currentTimeMillis());
+                    attachWorkersSummaryToStatus(status, snapshot);
                     writeStatusAtomically(appContext, status);
 
                     boolean isAr = !"en".equalsIgnoreCase(status.optString("language", "ar"));
@@ -323,9 +390,13 @@ public class AnalysisForegroundService extends Service {
                 status.put("overallCompleted", 0);
                 status.put("overallTotal", 0);
                 status.put("depth", 14);
+                status.put("configuredWorkers", 0);
+                status.put("activeWorkers", 0);
                 status.put("threads", NativeStockfishEngine.computeSafeThreads());
                 status.put("hashMb", NativeStockfishEngine.MOBILE_HASH_MB);
                 status.put("engineId", "Stockfish ARM64");
+                status.put("totalNps", 0L);
+                status.put("workers", new JSONArray());
             } catch (JSONException ignored) {
                 // ignore
             }
@@ -337,6 +408,13 @@ public class AnalysisForegroundService extends Service {
             ) {
                 try {
                     status.put("state", "interrupted");
+                    attachWorkersSummaryToStatus(status, new ArrayList<>());
+                } catch (JSONException ignored) {
+                    // ignore
+                }
+            } else if (nativeBatchRunning) {
+                try {
+                    attachWorkersSummaryToStatus(status, activeWorkerStates);
                 } catch (JSONException ignored) {
                     // ignore
                 }
@@ -549,6 +627,7 @@ public class AnalysisForegroundService extends Service {
         legacyRunning = false;
         nativeBatchRunning = false;
         nativeBatchPaused = false;
+        activeWorkerStates = new ArrayList<>();
 
         cancelActiveNativeEngineInternal();
 
@@ -569,6 +648,7 @@ public class AnalysisForegroundService extends Service {
                     if ("running".equals(st) || "paused".equals(st)) {
                         prevStatus.put("state", "cancelled");
                         prevStatus.put("updatedAtMs", System.currentTimeMillis());
+                        attachWorkersSummaryToStatus(prevStatus, new ArrayList<>());
                         writeStatusAtomically(appContext, prevStatus);
                         emitFinishedToListener(prevStatus);
                     }
@@ -594,17 +674,46 @@ public class AnalysisForegroundService extends Service {
         }
     }
 
-    private static void cancelActiveNativeEngineInternal() {
-        RUN_GENERATION.incrementAndGet();
-        nativeBatchPaused = false;
+    private static void registerActiveEngine(NativeStockfishEngine engine) {
+        if (engine == null) {
+            return;
+        }
+        synchronized (ACTIVE_ENGINES_LOCK) {
+            ACTIVE_NATIVE_ENGINES.add(engine);
+        }
+    }
+
+    private static void unregisterActiveEngine(NativeStockfishEngine engine) {
+        if (engine == null) {
+            return;
+        }
+        synchronized (ACTIVE_ENGINES_LOCK) {
+            ACTIVE_NATIVE_ENGINES.remove(engine);
+        }
+    }
+
+    private static void stopAllActiveNativeEnginesOnly() {
         synchronized (PAUSE_LOCK) {
             PAUSE_LOCK.notifyAll();
         }
-        NativeStockfishEngine engine = activeNativeEngine;
-        activeNativeEngine = null;
-        if (engine != null) {
-            engine.stopAndQuit();
+        List<NativeStockfishEngine> toStop;
+        synchronized (ACTIVE_ENGINES_LOCK) {
+            toStop = new ArrayList<>(ACTIVE_NATIVE_ENGINES);
+            ACTIVE_NATIVE_ENGINES.clear();
         }
+        for (NativeStockfishEngine engine : toStop) {
+            try {
+                engine.stopAndQuit();
+            } catch (Exception ignored) {
+                // ignore stop error during cancellation
+            }
+        }
+    }
+
+    private static void cancelActiveNativeEngineInternal() {
+        RUN_GENERATION.incrementAndGet();
+        nativeBatchPaused = false;
+        stopAllActiveNativeEnginesOnly();
     }
 
     private static void cleanupActiveJobFiles(Context context) {
@@ -687,18 +796,28 @@ public class AnalysisForegroundService extends Service {
     private void executeNativeBatchLoop(final long myGeneration) {
         final Context appContext = getApplicationContext();
         final AtomicBoolean cancelled = new AtomicBoolean(false);
+        final AtomicReference<Exception> fatalError = new AtomicReference<>(null);
+        final AtomicInteger completedNative = new AtomicInteger(0);
+        final AtomicLong lastProgressEmitMs = new AtomicLong(0L);
+        final AtomicReference<String> primaryEngineId = new AtomicReference<>("Stockfish ARM64");
+        final Object statusPublishLock = new Object();
+        final Object readerLock = new Object();
         final long startRealtimeMs = SystemClock.elapsedRealtime();
         final long startWallMs = System.currentTimeMillis();
 
-        NativeStockfishEngine engine = null;
         String jobId = "";
         int depth = 14;
         int totalGames = 0;
         int completedOffset = 0;
         int overallTotal = 0;
+        int configuredWorkers = 2;
+        int effectiveWorkers = 1;
+        int threadsPerWorker = NativeStockfishEngine.computeSafeThreadsForWorkers(1);
+        int hashMbPerWorker = NativeStockfishEngine.computeSafeHashMbForWorkers(1);
         boolean usePositionCache = false;
         boolean isAr = true;
-        int completedNative = 0;
+        List<WorkerState> workerStates = new ArrayList<>();
+        ExecutorService workerPool = null;
 
         try {
             acquireWakeLock();
@@ -725,229 +844,356 @@ public class AnalysisForegroundService extends Service {
                 totalGames + completedOffset,
                 meta.optInt("overallTotal", totalGames + completedOffset)
             );
+            configuredWorkers = NativeStockfishEngine.clampWorkerCount(meta.optInt("workerCount", 2));
+            effectiveWorkers = Math.max(1, Math.min(configuredWorkers, totalGames));
+            threadsPerWorker = NativeStockfishEngine.computeSafeThreadsForWorkers(effectiveWorkers);
+            hashMbPerWorker = NativeStockfishEngine.computeSafeHashMbForWorkers(effectiveWorkers);
             usePositionCache = meta.optBoolean("usePositionCache", false);
             isAr = !"en".equalsIgnoreCase(meta.optString("language", "ar"));
 
-            engine = new NativeStockfishEngine(stockfishBin, appContext.getFilesDir(), usePositionCache);
-            activeNativeEngine = engine;
-
-            if (isJobCancelled(myGeneration)) {
-                cancelled.set(true);
-                return;
+            workerStates = new ArrayList<>(effectiveWorkers);
+            for (int i = 1; i <= effectiveWorkers; i++) {
+                workerStates.add(new WorkerState(i));
             }
+            activeWorkerStates = workerStates;
 
-            engine.boot();
-
-            final NativeStockfishEngine runningEngine = engine;
             final String finalJobId = jobId;
             final int finalDepth = depth;
             final int finalTotalGames = totalGames;
             final int finalCompletedOffset = completedOffset;
             final int finalOverallTotal = overallTotal;
+            final int finalConfiguredWorkers = configuredWorkers;
+            final int finalThreadsPerWorker = threadsPerWorker;
+            final int finalHashMbPerWorker = hashMbPerWorker;
+            final boolean finalUseCache = usePositionCache;
             final boolean finalIsAr = isAr;
-
-            File resultsDir = getResultsDir(appContext);
+            final List<WorkerState> finalWorkerStates = workerStates;
+            final File resultsDir = getResultsDir(appContext);
 
             try (
                 BufferedReader jobReader = new BufferedReader(
                     new InputStreamReader(new FileInputStream(activeJobFile), StandardCharsets.UTF_8)
                 )
             ) {
-                String line;
-                long lastPlyEmitMs = 0L;
+                workerPool = Executors.newFixedThreadPool(effectiveWorkers, r -> {
+                    Thread t = new Thread(r, "ChessMind-NativeWorker");
+                    t.setPriority(Thread.NORM_PRIORITY);
+                    return t;
+                });
 
-                while ((line = jobReader.readLine()) != null) {
-                    if (isJobCancelled(myGeneration)) {
-                        cancelled.set(true);
-                        break;
-                    }
-                    String trimmed = line.trim();
-                    if (trimmed.isEmpty()) {
-                        continue;
-                    }
+                List<Future<?>> futures = new ArrayList<>(effectiveWorkers);
+                for (int wIdx = 0; wIdx < effectiveWorkers; wIdx++) {
+                    final WorkerState ws = finalWorkerStates.get(wIdx);
+                    final int workerId = ws.workerId;
 
-                    waitIfPaused(myGeneration);
-                    if (isJobCancelled(myGeneration)) {
-                        cancelled.set(true);
-                        break;
-                    }
-
-                    // Refresh partial wake lock before every game so long batches never expire
-                    acquireWakeLock();
-
-                    JSONObject gameSpec = new JSONObject(trimmed);
-                    String gameId = gameSpec.optString("gameId", "");
-                    if (gameId.isEmpty()) {
-                        continue;
-                    }
-
-                    String resultFileName = fileNameForGameId(gameId);
-                    File targetResultFile = new File(resultsDir, resultFileName);
-                    if (targetResultFile.exists() && targetResultFile.length() > 2L) {
-                        completedNative++;
-                        continue;
-                    }
-
-                    int totalPliesForGame = 0;
-                    JSONArray pliesArr = gameSpec.optJSONArray("plies");
-                    if (pliesArr != null) {
-                        totalPliesForGame = pliesArr.length();
-                    }
-
-                    final int snapshotCompletedBefore = completedNative;
-                    JSONObject gameStartStatus = buildStatusJson(
-                        finalJobId,
-                        nativeBatchPaused ? "paused" : "running",
-                        snapshotCompletedBefore,
-                        finalTotalGames,
-                        finalCompletedOffset + snapshotCompletedBefore,
-                        finalOverallTotal,
-                        finalDepth,
-                        runningEngine,
-                        gameId,
-                        0,
-                        totalPliesForGame,
-                        startWallMs,
-                        SystemClock.elapsedRealtime() - startRealtimeMs,
-                        finalIsAr ? "ar" : "en",
-                        ""
-                    );
-                    writeStatusAtomically(appContext, gameStartStatus);
-                    emitProgressToListener(gameStartStatus);
-
-                    final long[] throttleRef = new long[] { lastPlyEmitMs };
-                    JSONArray plyEvals = runningEngine.evaluateGameTwoPass(
-                        gameSpec,
-                        finalDepth,
-                        () -> isJobCancelled(myGeneration),
-                        () -> waitIfPaused(myGeneration),
-                        (ply, totalPlies, lastNps, hits, misses) -> {
-                            if (ply % 8 == 0) {
-                                acquireWakeLock();
+                    futures.add(workerPool.submit(() -> {
+                        NativeStockfishEngine engine = null;
+                        try {
+                            if (isJobCancelled(myGeneration) || fatalError.get() != null) {
+                                cancelled.set(isJobCancelled(myGeneration));
+                                return;
                             }
-                            long nowMs = SystemClock.elapsedRealtime();
-                            if (nowMs - throttleRef[0] >= 300L || ply == totalPlies) {
-                                throttleRef[0] = nowMs;
-                                try {
-                                    JSONObject live = buildStatusJson(
+
+                            ws.state = "booting";
+                            engine = new NativeStockfishEngine(
+                                stockfishBin,
+                                appContext.getFilesDir(),
+                                finalUseCache,
+                                finalThreadsPerWorker,
+                                finalHashMbPerWorker,
+                                workerId
+                            );
+                            registerActiveEngine(engine);
+
+                            if (isJobCancelled(myGeneration) || fatalError.get() != null) {
+                                cancelled.set(isJobCancelled(myGeneration));
+                                return;
+                            }
+
+                            engine.boot();
+                            ws.engineId = engine.getEngineId();
+                            primaryEngineId.compareAndSet("Stockfish ARM64", engine.getEngineId());
+                            ws.state = nativeBatchPaused ? "paused" : "idle";
+
+                            final NativeStockfishEngine runningEngine = engine;
+                            while (true) {
+                                if (isJobCancelled(myGeneration) || fatalError.get() != null) {
+                                    if (isJobCancelled(myGeneration)) {
+                                        cancelled.set(true);
+                                    }
+                                    break;
+                                }
+
+                                waitIfPaused(myGeneration);
+                                if (isJobCancelled(myGeneration) || fatalError.get() != null) {
+                                    if (isJobCancelled(myGeneration)) {
+                                        cancelled.set(true);
+                                    }
+                                    break;
+                                }
+
+                                String line;
+                                synchronized (readerLock) {
+                                    line = jobReader.readLine();
+                                }
+                                if (line == null) {
+                                    break;
+                                }
+                                String trimmed = line.trim();
+                                if (trimmed.isEmpty()) {
+                                    continue;
+                                }
+
+                                acquireWakeLock();
+
+                                JSONObject gameSpec = new JSONObject(trimmed);
+                                String gameId = gameSpec.optString("gameId", "");
+                                if (gameId.isEmpty()) {
+                                    continue;
+                                }
+
+                                String resultFileName = fileNameForGameId(gameId);
+                                File targetResultFile = new File(resultsDir, resultFileName);
+                                if (targetResultFile.exists() && targetResultFile.length() > 2L) {
+                                    completedNative.incrementAndGet();
+                                    continue;
+                                }
+
+                                int totalPliesForGame = 0;
+                                JSONArray pliesArr = gameSpec.optJSONArray("plies");
+                                if (pliesArr != null) {
+                                    totalPliesForGame = pliesArr.length();
+                                }
+
+                                ws.state = nativeBatchPaused ? "paused" : "analyzing";
+                                ws.gameId = gameId;
+                                ws.ply = 0;
+                                ws.totalPlies = totalPliesForGame;
+
+                                synchronized (statusPublishLock) {
+                                    int doneNow = completedNative.get();
+                                    JSONObject gameStartStatus = buildMultiWorkerStatusJson(
                                         finalJobId,
                                         nativeBatchPaused ? "paused" : "running",
-                                        snapshotCompletedBefore,
+                                        doneNow,
                                         finalTotalGames,
-                                        finalCompletedOffset + snapshotCompletedBefore,
+                                        finalCompletedOffset + doneNow,
                                         finalOverallTotal,
                                         finalDepth,
-                                        runningEngine,
-                                        gameId,
-                                        ply,
-                                        totalPlies,
+                                        finalConfiguredWorkers,
+                                        finalThreadsPerWorker,
+                                        finalHashMbPerWorker,
+                                        primaryEngineId.get(),
+                                        finalWorkerStates,
                                         startWallMs,
-                                        nowMs - startRealtimeMs,
+                                        SystemClock.elapsedRealtime() - startRealtimeMs,
                                         finalIsAr ? "ar" : "en",
                                         ""
                                     );
-                                    emitProgressToListener(live);
-                                } catch (JSONException ignored) {
-                                    // ignore telemetry error
+                                    writeStatusAtomically(appContext, gameStartStatus);
+                                    emitProgressToListener(gameStartStatus);
+                                }
+
+                                JSONArray plyEvals = runningEngine.evaluateGameTwoPass(
+                                    gameSpec,
+                                    finalDepth,
+                                    () -> isJobCancelled(myGeneration) || fatalError.get() != null,
+                                    () -> waitIfPaused(myGeneration),
+                                    (ply, totalPlies, lastNps, hits, misses) -> {
+                                        ws.ply = ply;
+                                        ws.totalPlies = totalPlies;
+                                        ws.nps = lastNps;
+                                        ws.cacheHits = hits;
+                                        ws.cacheMisses = misses;
+                                        ws.state = nativeBatchPaused ? "paused" : "analyzing";
+                                        if (ply % 8 == 0) {
+                                            acquireWakeLock();
+                                        }
+                                        long nowMs = SystemClock.elapsedRealtime();
+                                        long prevEmit = lastProgressEmitMs.get();
+                                        if (
+                                            (nowMs - prevEmit >= 250L || ply == totalPlies) &&
+                                            lastProgressEmitMs.compareAndSet(prevEmit, nowMs)
+                                        ) {
+                                            try {
+                                                synchronized (statusPublishLock) {
+                                                    int doneNow = completedNative.get();
+                                                    JSONObject live = buildMultiWorkerStatusJson(
+                                                        finalJobId,
+                                                        nativeBatchPaused ? "paused" : "running",
+                                                        doneNow,
+                                                        finalTotalGames,
+                                                        finalCompletedOffset + doneNow,
+                                                        finalOverallTotal,
+                                                        finalDepth,
+                                                        finalConfiguredWorkers,
+                                                        finalThreadsPerWorker,
+                                                        finalHashMbPerWorker,
+                                                        primaryEngineId.get(),
+                                                        finalWorkerStates,
+                                                        startWallMs,
+                                                        nowMs - startRealtimeMs,
+                                                        finalIsAr ? "ar" : "en",
+                                                        ""
+                                                    );
+                                                    emitProgressToListener(live);
+                                                }
+                                            } catch (JSONException ignored) {
+                                                // ignore telemetry error
+                                            }
+                                        }
+                                    }
+                                );
+
+                                if (isJobCancelled(myGeneration) || fatalError.get() != null) {
+                                    if (isJobCancelled(myGeneration)) {
+                                        cancelled.set(true);
+                                    }
+                                    break;
+                                }
+
+                                JSONObject gameResultObj = new JSONObject();
+                                gameResultObj.put("jobId", finalJobId);
+                                gameResultObj.put("gameId", gameId);
+                                gameResultObj.put("fileName", resultFileName);
+                                gameResultObj.put("depth", finalDepth);
+                                gameResultObj.put("engineId", runningEngine.getEngineId());
+                                gameResultObj.put("completedAtMs", System.currentTimeMillis());
+                                gameResultObj.put("plyEvals", plyEvals);
+
+                                synchronized (FILE_IO_LOCK) {
+                                    writeJsonAtomically(targetResultFile, gameResultObj);
+                                }
+
+                                ws.ply = totalPliesForGame;
+                                ws.totalPlies = totalPliesForGame;
+                                ws.nps = runningEngine.getLastNps();
+                                ws.cacheHits = runningEngine.getCacheHits();
+                                ws.cacheMisses = runningEngine.getCacheMisses();
+
+                                int completedNow = completedNative.incrementAndGet();
+                                int overallDone = finalCompletedOffset + completedNow;
+                                long elapsedNow = SystemClock.elapsedRealtime() - startRealtimeMs;
+
+                                synchronized (statusPublishLock) {
+                                    JSONObject afterGameStatus = buildMultiWorkerStatusJson(
+                                        finalJobId,
+                                        nativeBatchPaused ? "paused" : "running",
+                                        completedNow,
+                                        finalTotalGames,
+                                        overallDone,
+                                        finalOverallTotal,
+                                        finalDepth,
+                                        finalConfiguredWorkers,
+                                        finalThreadsPerWorker,
+                                        finalHashMbPerWorker,
+                                        primaryEngineId.get(),
+                                        finalWorkerStates,
+                                        startWallMs,
+                                        elapsedNow,
+                                        finalIsAr ? "ar" : "en",
+                                        ""
+                                    );
+                                    writeStatusAtomically(appContext, afterGameStatus);
+
+                                    latestCurrent = overallDone;
+                                    latestTotal = finalOverallTotal;
+                                    latestTitle = formatProgressTitle(finalIsAr, overallDone, finalOverallTotal);
+                                    latestBody = formatProgressBody(
+                                        finalIsAr,
+                                        overallDone,
+                                        finalOverallTotal,
+                                        finalDepth,
+                                        nativeBatchPaused
+                                    );
+                                    postProgressNotificationIfPermitted(
+                                        appContext,
+                                        latestCurrent,
+                                        latestTotal,
+                                        latestTitle,
+                                        latestBody
+                                    );
+
+                                    JSONObject gameDoneEvent = new JSONObject();
+                                    gameDoneEvent.put("jobId", finalJobId);
+                                    gameDoneEvent.put("gameId", gameId);
+                                    gameDoneEvent.put("completedCount", completedNow);
+                                    gameDoneEvent.put("totalCount", finalTotalGames);
+                                    gameDoneEvent.put("overallCompleted", overallDone);
+                                    gameDoneEvent.put("overallTotal", finalOverallTotal);
+                                    gameDoneEvent.put("engineId", runningEngine.getEngineId());
+                                    gameDoneEvent.put("elapsedMs", elapsedNow);
+                                    emitGameCompletedToListener(gameDoneEvent);
+                                    emitProgressToListener(afterGameStatus);
                                 }
                             }
+                            ws.state = fatalError.get() != null ? "error" : "done";
+                            ws.gameId = "";
+                            ws.ply = 0;
+                            ws.totalPlies = 0;
+                            ws.nps = 0L;
+                        } catch (Exception workerErr) {
+                            ws.state = isJobCancelled(myGeneration) ? "done" : "error";
+                            ws.gameId = "";
+                            ws.ply = 0;
+                            ws.totalPlies = 0;
+                            ws.nps = 0L;
+                            if (!isJobCancelled(myGeneration)) {
+                                if (fatalError.compareAndSet(null, workerErr)) {
+                                    stopAllActiveNativeEnginesOnly();
+                                }
+                            }
+                        } finally {
+                            if (engine != null) {
+                                unregisterActiveEngine(engine);
+                                engine.stopAndQuit();
+                            }
                         }
-                    );
-                    lastPlyEmitMs = throttleRef[0];
+                    }));
+                }
 
-                    if (isJobCancelled(myGeneration)) {
-                        cancelled.set(true);
-                        break;
+                for (Future<?> f : futures) {
+                    try {
+                        f.get();
+                    } catch (Exception waitErr) {
+                        if (!isJobCancelled(myGeneration)) {
+                            fatalError.compareAndSet(null, waitErr);
+                        }
                     }
-
-                    // Persist completed game raw evaluations atomically to filesDir/native_analysis_results/<gameId>.json
-                    JSONObject gameResultObj = new JSONObject();
-                    gameResultObj.put("jobId", finalJobId);
-                    gameResultObj.put("gameId", gameId);
-                    gameResultObj.put("fileName", resultFileName);
-                    gameResultObj.put("depth", finalDepth);
-                    gameResultObj.put("engineId", runningEngine.getEngineId());
-                    gameResultObj.put("completedAtMs", System.currentTimeMillis());
-                    gameResultObj.put("plyEvals", plyEvals);
-
-                    synchronized (FILE_IO_LOCK) {
-                        writeJsonAtomically(targetResultFile, gameResultObj);
-                    }
-
-                    completedNative++;
-                    int overallDone = finalCompletedOffset + completedNative;
-                    long elapsedNow = SystemClock.elapsedRealtime() - startRealtimeMs;
-
-                    // Persist updated status file atomically
-                    JSONObject afterGameStatus = buildStatusJson(
-                        finalJobId,
-                        nativeBatchPaused ? "paused" : "running",
-                        completedNative,
-                        finalTotalGames,
-                        overallDone,
-                        finalOverallTotal,
-                        finalDepth,
-                        runningEngine,
-                        gameId,
-                        totalPliesForGame,
-                        totalPliesForGame,
-                        startWallMs,
-                        elapsedNow,
-                        finalIsAr ? "ar" : "en",
-                        ""
-                    );
-                    writeStatusAtomically(appContext, afterGameStatus);
-
-                    // Update Android Foreground Notification directly from Java (zero WebView dependency)
-                    latestCurrent = overallDone;
-                    latestTotal = finalOverallTotal;
-                    latestTitle = formatProgressTitle(finalIsAr, overallDone, finalOverallTotal);
-                    latestBody = formatProgressBody(
-                        finalIsAr,
-                        overallDone,
-                        finalOverallTotal,
-                        finalDepth,
-                        nativeBatchPaused
-                    );
-                    postProgressNotificationIfPermitted(
-                        appContext,
-                        latestCurrent,
-                        latestTotal,
-                        latestTitle,
-                        latestBody
-                    );
-
-                    // Notify WebView immediately if alive
-                    JSONObject gameDoneEvent = new JSONObject();
-                    gameDoneEvent.put("jobId", finalJobId);
-                    gameDoneEvent.put("gameId", gameId);
-                    gameDoneEvent.put("completedCount", completedNative);
-                    gameDoneEvent.put("totalCount", finalTotalGames);
-                    gameDoneEvent.put("overallCompleted", overallDone);
-                    gameDoneEvent.put("overallTotal", finalOverallTotal);
-                    gameDoneEvent.put("engineId", runningEngine.getEngineId());
-                    gameDoneEvent.put("elapsedMs", elapsedNow);
-                    emitGameCompletedToListener(gameDoneEvent);
-                    emitProgressToListener(afterGameStatus);
                 }
             }
 
+            Exception err = fatalError.get();
+            if (err != null) {
+                throw err;
+            }
+
             if (!cancelled.get() && !isJobCancelled(myGeneration)) {
-                int overallDone = completedOffset + completedNative;
+                int completedNow = completedNative.get();
+                int overallDone = completedOffset + completedNow;
                 long totalElapsedMs = SystemClock.elapsedRealtime() - startRealtimeMs;
 
-                JSONObject completedStatus = buildStatusJson(
+                for (WorkerState ws : workerStates) {
+                    ws.state = "done";
+                    ws.gameId = "";
+                    ws.ply = 0;
+                    ws.totalPlies = 0;
+                    ws.nps = 0L;
+                }
+
+                JSONObject completedStatus = buildMultiWorkerStatusJson(
                     jobId,
                     "completed",
-                    completedNative,
+                    completedNow,
                     totalGames,
                     overallDone,
                     overallTotal,
                     depth,
-                    engine,
-                    "",
-                    0,
-                    0,
+                    configuredWorkers,
+                    threadsPerWorker,
+                    hashMbPerWorker,
+                    primaryEngineId.get(),
+                    workerStates,
                     startWallMs,
                     totalElapsedMs,
                     isAr ? "ar" : "en",
@@ -986,22 +1232,24 @@ public class AnalysisForegroundService extends Service {
                 }
             }
         } catch (Exception e) {
-            if (!isJobCancelled(myGeneration)) {
+            if (!isJobCancelled(myGeneration) || fatalError.get() != null) {
                 try {
-                    int overallDone = completedOffset + completedNative;
+                    int completedNow = completedNative.get();
+                    int overallDone = completedOffset + completedNow;
                     long totalElapsedMs = SystemClock.elapsedRealtime() - startRealtimeMs;
-                    JSONObject errStatus = buildStatusJson(
+                    JSONObject errStatus = buildMultiWorkerStatusJson(
                         jobId,
                         "error",
-                        completedNative,
+                        completedNow,
                         Math.max(1, totalGames),
                         overallDone,
                         Math.max(1, overallTotal),
                         depth,
-                        engine,
-                        "",
-                        0,
-                        0,
+                        configuredWorkers,
+                        threadsPerWorker,
+                        hashMbPerWorker,
+                        primaryEngineId.get(),
+                        workerStates,
                         startWallMs,
                         totalElapsedMs,
                         isAr ? "ar" : "en",
@@ -1014,15 +1262,18 @@ public class AnalysisForegroundService extends Service {
                 }
             }
         } finally {
-            if (engine != null) {
-                if (activeNativeEngine == engine) {
-                    activeNativeEngine = null;
+            if (workerPool != null) {
+                workerPool.shutdownNow();
+                try {
+                    workerPool.awaitTermination(1500L, TimeUnit.MILLISECONDS);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
                 }
-                engine.stopAndQuit();
             }
             if (myGeneration == RUN_GENERATION.get()) {
                 nativeBatchRunning = false;
                 nativeBatchPaused = false;
+                activeWorkerStates = new ArrayList<>();
                 releaseWakeLock();
                 try {
                     stopForeground(STOP_FOREGROUND_REMOVE);
@@ -1132,7 +1383,54 @@ public class AnalysisForegroundService extends Service {
         }
     }
 
-    private static JSONObject buildStatusJson(
+    private static void attachWorkersSummaryToStatus(
+        JSONObject obj,
+        @Nullable List<WorkerState> workers
+    ) throws JSONException {
+        JSONArray workersArr = new JSONArray();
+        int activeCount = 0;
+        long totalNps = 0L;
+        int totalCacheHits = 0;
+        int totalCacheMisses = 0;
+        String firstGameId = "";
+        int firstPly = 0;
+        int firstTotalPlies = 0;
+
+        if (workers != null) {
+            for (WorkerState ws : workers) {
+                if (ws == null) {
+                    continue;
+                }
+                workersArr.put(ws.toJson());
+                String st = ws.state != null ? ws.state : "idle";
+                if ("analyzing".equals(st) || "booting".equals(st)) {
+                    activeCount++;
+                }
+                if ("analyzing".equals(st)) {
+                    totalNps += Math.max(0L, ws.nps);
+                }
+                totalCacheHits += Math.max(0, ws.cacheHits);
+                totalCacheMisses += Math.max(0, ws.cacheMisses);
+                if (firstGameId.isEmpty() && ws.gameId != null && !ws.gameId.isEmpty()) {
+                    firstGameId = ws.gameId;
+                    firstPly = Math.max(0, ws.ply);
+                    firstTotalPlies = Math.max(0, ws.totalPlies);
+                }
+            }
+        }
+
+        obj.put("activeWorkers", activeCount);
+        obj.put("totalNps", totalNps);
+        obj.put("lastNps", totalNps);
+        obj.put("cacheHits", totalCacheHits);
+        obj.put("cacheMisses", totalCacheMisses);
+        obj.put("currentGameId", firstGameId);
+        obj.put("currentPly", firstPly);
+        obj.put("currentTotalPlies", firstTotalPlies);
+        obj.put("workers", workersArr);
+    }
+
+    private static JSONObject buildMultiWorkerStatusJson(
         String jobId,
         String state,
         int completedCount,
@@ -1140,10 +1438,11 @@ public class AnalysisForegroundService extends Service {
         int overallCompleted,
         int overallTotal,
         int depth,
-        @Nullable NativeStockfishEngine engine,
-        String currentGameId,
-        int currentPly,
-        int currentTotalPlies,
+        int configuredWorkers,
+        int threads,
+        int hashMb,
+        String engineId,
+        @Nullable List<WorkerState> workers,
         long startedAtMs,
         long elapsedMs,
         String language,
@@ -1158,15 +1457,11 @@ public class AnalysisForegroundService extends Service {
         obj.put("overallCompleted", overallCompleted);
         obj.put("overallTotal", overallTotal);
         obj.put("depth", depth);
-        obj.put("threads", engine != null ? engine.getThreads() : NativeStockfishEngine.computeSafeThreads());
-        obj.put("hashMb", engine != null ? engine.getHashMb() : NativeStockfishEngine.MOBILE_HASH_MB);
-        obj.put("engineId", engine != null ? engine.getEngineId() : "Stockfish ARM64");
-        obj.put("currentGameId", currentGameId != null ? currentGameId : "");
-        obj.put("currentPly", currentPly);
-        obj.put("currentTotalPlies", currentTotalPlies);
-        obj.put("lastNps", engine != null ? engine.getLastNps() : 0L);
-        obj.put("cacheHits", engine != null ? engine.getCacheHits() : 0);
-        obj.put("cacheMisses", engine != null ? engine.getCacheMisses() : 0);
+        obj.put("configuredWorkers", configuredWorkers);
+        obj.put("threads", threads);
+        obj.put("hashMb", hashMb);
+        obj.put("engineId", engineId != null && !engineId.isEmpty() ? engineId : "Stockfish ARM64");
+        attachWorkersSummaryToStatus(obj, workers);
         obj.put("startedAtMs", startedAtMs);
         obj.put("updatedAtMs", System.currentTimeMillis());
         obj.put("elapsedMs", Math.max(0L, elapsedMs));

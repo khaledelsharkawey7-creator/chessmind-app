@@ -395,3 +395,32 @@ test('resolvePerformancePanelDisplay enforces idle hidden, embedded in fetch pan
   assert.equal(syncedOverride.activeWorkers, 0);
 });
 
+test('isCompletionProgressText and resolveVisibleProgressText hide stale completion messages during active runs', async () => {
+  const { isCompletionProgressText, resolveVisibleProgressText } = await import(
+    './analysisPoolConfig'
+  );
+
+  const arDone = 'اكتمل تحليل 198 مباراة جديدة في 26.9 ثانية.';
+  const enDone = 'Completed analyzing 198 games in 26.9s.';
+  const enAlt = 'Analysis complete.';
+  const arRunning = 'جاري تشغيل Stockfish الأصلي (ARM64 · 4 عمال متوازين · عمق 14)...';
+  const enRunning = 'Running Native ARM64 Stockfish (4 parallel workers · Depth 14)...';
+
+  assert.equal(isCompletionProgressText(arDone), true);
+  assert.equal(isCompletionProgressText(enDone), true);
+  assert.equal(isCompletionProgressText(enAlt), true);
+  assert.equal(isCompletionProgressText(arRunning), false);
+  assert.equal(isCompletionProgressText(enRunning), false);
+  assert.equal(isCompletionProgressText(''), false);
+
+  // While analyzing: stale completion messages are hidden, live running messages remain visible
+  assert.equal(resolveVisibleProgressText(arDone, true), '');
+  assert.equal(resolveVisibleProgressText(enDone, true), '');
+  assert.equal(resolveVisibleProgressText(arRunning, true), arRunning);
+  assert.equal(resolveVisibleProgressText(enRunning, true), enRunning);
+
+  // Once finished: completion messages remain visible
+  assert.equal(resolveVisibleProgressText(arDone, false), arDone);
+  assert.equal(resolveVisibleProgressText(enDone, false), enDone);
+});
+

@@ -114,14 +114,20 @@ export interface OpeningCourse {
   adoptedMeta?: AdoptedCourseMeta;
 }
 
-export type OpeningFirstMoveGroup = 'e4' | 'd4' | 'c4';
+export type OpeningFirstMoveGroup = 'e4' | 'd4' | 'flank';
+export type OpeningSide = 'white' | 'black';
 export type OpeningColorFilter = 'all' | 'white' | 'black';
+
+export interface OpeningGroupCopy {
+  moveLabel: BilingualText;
+  title: BilingualText;
+  description: BilingualText;
+}
 
 export interface OpeningFirstMoveGroupMeta {
   id: OpeningFirstMoveGroup;
-  moveLabel: string; // '1. e4' | '1. d4' | '1. c4'
-  title: BilingualText;
-  description: BilingualText;
+  white: OpeningGroupCopy;
+  black: OpeningGroupCopy;
 }
 
 export interface OpeningFamily {

@@ -7,6 +7,7 @@ import {
   isTrivialEqualRecapture,
 } from '../utils/greatMove';
 import { classifyBookPliesByPrefix } from '../utils/openingBook';
+import type { WorkerLiveTelemetry } from '../utils/analysisPoolConfig';
 
 export interface BackgroundAnalysisStartOptions {
   total: number;
@@ -30,7 +31,21 @@ export interface NativeEngineCapabilities {
   available: boolean;
   threads: number;
   hashMb: number;
+  maxWorkers?: number;
+  cpuCores?: number;
   binaryPath: string;
+}
+
+export interface NativeWorkerStatus {
+  workerId: number;
+  state: 'booting' | 'analyzing' | 'paused' | 'idle' | 'done' | 'error';
+  gameId: string;
+  ply: number;
+  totalPlies: number;
+  nps: number;
+  cacheHits: number;
+  cacheMisses: number;
+  engineId?: string;
 }
 
 export interface NativePlySpec {
@@ -81,6 +96,8 @@ export interface NativeJobStatus {
   overallCompleted: number;
   overallTotal: number;
   depth: number;
+  configuredWorkers?: number;
+  activeWorkers?: number;
   threads: number;
   hashMb: number;
   engineId: string;
@@ -88,8 +105,10 @@ export interface NativeJobStatus {
   currentPly?: number;
   currentTotalPlies?: number;
   lastNps?: number;
+  totalNps?: number;
   cacheHits?: number;
   cacheMisses?: number;
+  workers?: NativeWorkerStatus[];
   startedAtMs?: number;
   updatedAtMs?: number;
   elapsedMs?: number;
@@ -139,6 +158,7 @@ export interface BackgroundAnalysisPluginContract {
     completedOffset: number;
     overallTotal: number;
     usePositionCache: boolean;
+    workerCount?: number;
     language: AppLanguage;
   }): Promise<void>;
   setPaused(options: { paused: boolean }): Promise<void>;
@@ -362,6 +382,7 @@ class NativeBackgroundAnalysisService {
     completedOffset: number;
     overallTotal: number;
     usePositionCache: boolean;
+    workerCount?: number;
     language: AppLanguage;
   }): Promise<void> {
     if (!this.isNativeAndroid()) {
@@ -385,6 +406,7 @@ class NativeBackgroundAnalysisService {
       completedOffset: params.completedOffset,
       overallTotal: params.overallTotal,
       usePositionCache: params.usePositionCache,
+      workerCount: params.workerCount,
       language: params.language,
     });
   }
@@ -592,3 +614,75 @@ class NativeBackgroundAnalysisService {
 }
 
 export const nativeBackgroundAnalysis = new NativeBackgroundAnalysisService();
+
+/**
+ * Pure mapper converting a `NativeJobStatus` (multi-worker or legacy single-worker)
+ * into `WorkerLiveTelemetry[]` for `computePerformanceMetrics` and the Monitoring Panel.
+ */
+export function mapNativeStatusToTelemetryWorkers(
+  status: NativeJobStatus,
+  _configuredWorkers: number
+): WorkerLiveTelemetry[] {
+  const isTerminalDone =
+    status.state === 'completed' || status.state === 'cancelled';
+  const isTopPaused = status.state === 'paused';
+
+  const mapWorkerState = (
+    raw: NativeWorkerStatus['state']
+  ): WorkerLiveTelemetry['status'] => {
+    if (isTerminalDone) return 'done';
+    if (raw === 'booting') return isTopPaused ? 'paused' : 'initializing';
+    if (raw === 'analyzing') return isTopPaused ? 'paused' : 'analyzing';
+    if (raw === 'paused') return 'paused';
+    if (raw === 'done') return 'done';
+    return 'idle';
+  };
+
+  if (Array.isArray(status.workers) && status.workers.length > 0) {
+    return [...status.workers]
+      .sort((a, b) => a.workerId - b.workerId)
+      .map((w) => {
+        const mappedStatus = mapWorkerState(w.state);
+        const safeNps =
+          isTerminalDone || isTopPaused || mappedStatus !== 'analyzing'
+            ? 0
+            : Math.max(0, Number(w.nps) || 0);
+        return {
+          workerId: w.workerId,
+          status: mappedStatus,
+          gameId: w.gameId ? w.gameId : null,
+          ply: Math.max(0, Number(w.ply) || 0),
+          totalPlies: Math.max(0, Number(w.totalPlies) || 0),
+          nps: safeNps,
+          positionsDone: Math.max(0, Number(w.ply) || 0),
+          cacheHits: Math.max(0, Number(w.cacheHits) || 0),
+        };
+      });
+  }
+
+  // Legacy single-worker fallback when `status.workers` is absent
+  const legacyStatus: WorkerLiveTelemetry['status'] =
+    status.state === 'running'
+      ? 'analyzing'
+      : status.state === 'paused'
+      ? 'paused'
+      : status.state === 'completed' || status.state === 'cancelled'
+      ? 'done'
+      : 'idle';
+
+  return [
+    {
+      workerId: 1,
+      status: legacyStatus,
+      gameId: status.currentGameId || null,
+      ply: Math.max(0, Number(status.currentPly) || 0),
+      totalPlies: Math.max(0, Number(status.currentTotalPlies) || 0),
+      nps:
+        legacyStatus === 'analyzing'
+          ? Math.max(0, Number(status.totalNps ?? status.lastNps) || 0)
+          : 0,
+      positionsDone: Math.max(0, Number(status.currentPly) || 0),
+      cacheHits: Math.max(0, Number(status.cacheHits) || 0),
+    },
+  ];
+}

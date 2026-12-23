@@ -4,8 +4,9 @@ import { Chess } from 'chess.js';
 import {
   CLOSED_SICILIAN_COURSE,
   computeFamilyProgress,
-  filterFamilyVariations,
   getFamiliesForFirstMoveGroup,
+  getFamiliesForSide,
+  getFamiliesForSideAndGroup,
   getOpeningCourseById,
   getOpeningFamilyById,
   getOpeningFamilyForCourseId,
@@ -36,13 +37,23 @@ function createMemoryStorage(): StorageLike & { store: Map<string, string> } {
 
 const PLACEHOLDER_RE = /\b(todo|tbd|placeholder|lorem ipsum|stub)\b/i;
 
-test('Hierarchy catalog covers 1.e4, 1.d4, 1.c4 with 10 families and 27 unique variations', () => {
+test('Hierarchy catalog covers Color-First White/Black x e4/d4/flank with 22 families and 52 unique variations', () => {
   assert.deepEqual(
     OPENING_FIRST_MOVE_GROUPS.map((g) => g.id),
-    ['e4', 'd4', 'c4']
+    ['e4', 'd4', 'flank']
   );
-  assert.equal(OPENING_FAMILIES.length, 10);
-  assert.equal(OPENING_COURSES.length, 27);
+  assert.equal(OPENING_FAMILIES.length, 22);
+  assert.equal(OPENING_COURSES.length, 52);
+
+  // Verify bilingual copy for both White and Black on every group
+  for (const group of OPENING_FIRST_MOVE_GROUPS) {
+    for (const side of ['white', 'black'] as const) {
+      const copy = group[side];
+      assert.ok(copy.moveLabel.ar.trim().length > 0 && copy.moveLabel.en.trim().length > 0);
+      assert.ok(copy.title.ar.trim().length > 0 && copy.title.en.trim().length > 0);
+      assert.ok(copy.description.ar.trim().length > 0 && copy.description.en.trim().length > 0);
+    }
+  }
 
   // Unique course IDs
   const courseIds = new Set<string>();
@@ -55,7 +66,7 @@ test('Hierarchy catalog covers 1.e4, 1.d4, 1.c4 with 10 families and 27 unique v
     assert.equal(getOpeningCourseById(course.id)?.id, course.id);
   }
 
-  // Every family maps to valid courses, and every course maps to exactly 1 family
+  // Every family maps to valid courses, matches primaryColor === userColor, and every course maps to exactly 1 family
   const seenInFamilies = new Set<string>();
   for (const family of OPENING_FAMILIES) {
     assert.ok(family.title.ar.trim().length > 0 && family.title.en.trim().length > 0);
@@ -75,31 +86,43 @@ test('Hierarchy catalog covers 1.e4, 1.d4, 1.c4 with 10 families and 27 unique v
       );
       seenInFamilies.add(vid);
       assert.equal(getOpeningFamilyForCourseId(vid)?.id, family.id);
+      const course = getOpeningCourseById(vid)!;
+      assert.equal(
+        course.userColor,
+        family.primaryColor,
+        `Course "${vid}" userColor "${course.userColor}" does not match family "${family.id}" primaryColor "${family.primaryColor}"`
+      );
     }
   }
 
   assert.equal(seenInFamilies.size, OPENING_COURSES.length);
 
-  // Exact group breakdown: e4=5 families (15 vars), d4=4 families (9 vars), c4=1 family (3 vars)
-  assert.equal(getFamiliesForFirstMoveGroup('e4').length, 5);
-  assert.equal(getFamiliesForFirstMoveGroup('d4').length, 4);
-  assert.equal(getFamiliesForFirstMoveGroup('c4').length, 1);
+  // None of the 6 Side x Group tabs may be empty — assert exact family/course counts
+  const expectedBuckets = [
+    { side: 'white' as const, group: 'e4' as const, families: 5, courses: 10 },
+    { side: 'white' as const, group: 'd4' as const, families: 3, courses: 6 },
+    { side: 'white' as const, group: 'flank' as const, families: 2, courses: 5 },
+    { side: 'black' as const, group: 'e4' as const, families: 6, courses: 17 },
+    { side: 'black' as const, group: 'd4' as const, families: 5, courses: 12 },
+    { side: 'black' as const, group: 'flank' as const, families: 1, courses: 2 },
+  ];
 
-  assert.equal(
-    getFamiliesForFirstMoveGroup('e4').reduce((n, f) => n + f.variationIds.length, 0),
-    15
-  );
-  assert.equal(
-    getFamiliesForFirstMoveGroup('d4').reduce((n, f) => n + f.variationIds.length, 0),
-    9
-  );
-  assert.equal(
-    getFamiliesForFirstMoveGroup('c4').reduce((n, f) => n + f.variationIds.length, 0),
-    3
-  );
+  for (const bucket of expectedBuckets) {
+    const fams = getFamiliesForSideAndGroup(bucket.side, bucket.group);
+    const totalCourses = fams.reduce((n, f) => n + f.variationIds.length, 0);
+    assert.ok(fams.length > 0, `Bucket ${bucket.side} x ${bucket.group} must not be empty`);
+    assert.equal(fams.length, bucket.families, `Bucket ${bucket.side} x ${bucket.group} families mismatch`);
+    assert.equal(totalCourses, bucket.courses, `Bucket ${bucket.side} x ${bucket.group} courses mismatch`);
+  }
+
+  assert.equal(getFamiliesForSide('white').length, 10);
+  assert.equal(getFamiliesForSide('black').length, 12);
+  assert.equal(getFamiliesForFirstMoveGroup('e4').length, 11);
+  assert.equal(getFamiliesForFirstMoveGroup('d4').length, 8);
+  assert.equal(getFamiliesForFirstMoveGroup('flank').length, 3);
 });
 
-test('100% move legality, FEN replay, unique IDs, bilingual quality, spoiler-free hints, and branch summaries across ALL 27 courses', () => {
+test('100% move legality, FEN replay, unique IDs, bilingual quality, spoiler-free hints, and branch summaries across ALL 52 courses', () => {
   const globalLineIds = new Set<string>();
   let totalLinesReplayed = 0;
   let totalPliesReplayed = 0;
@@ -246,8 +269,8 @@ test('100% move legality, FEN replay, unique IDs, bilingual quality, spoiler-fre
     walk(compiled.roots);
   }
 
-  assert.ok(totalLinesReplayed >= 80, `Expected >= 80 lines, got ${totalLinesReplayed}`);
-  assert.ok(totalPliesReplayed >= 1000, `Expected >= 1000 plies, got ${totalPliesReplayed}`);
+  assert.ok(totalLinesReplayed >= 150, `Expected >= 150 lines, got ${totalLinesReplayed}`);
+  assert.ok(totalPliesReplayed >= 2000, `Expected >= 2000 plies, got ${totalPliesReplayed}`);
 });
 
 test('Closed Sicilian ID, line IDs, position in Sicilian family, and saved progress remain 100% intact', () => {
@@ -288,18 +311,4 @@ test('Closed Sicilian ID, line IDs, position in Sicilian family, and saved progr
   assert.equal(famStats.completedCount, 1);
   assert.ok(famStats.totalCount >= 18);
   assert.equal(famStats.percentage, Math.round((1 / famStats.totalCount) * 100));
-
-  // Color filtering works cleanly
-  const e4Compiled = getFamiliesForFirstMoveGroup('e4').flatMap((fam) =>
-    fam.variationIds.map((vid) => compileOpeningCourse(getOpeningCourseById(vid)!))
-  );
-  assert.equal(filterFamilyVariations(e4Compiled, 'all').length, 15);
-  assert.equal(filterFamilyVariations(e4Compiled, 'white').length, 4);
-  assert.equal(filterFamilyVariations(e4Compiled, 'black').length, 11);
-
-  const c4Compiled = getFamiliesForFirstMoveGroup('c4').flatMap((fam) =>
-    fam.variationIds.map((vid) => compileOpeningCourse(getOpeningCourseById(vid)!))
-  );
-  assert.equal(filterFamilyVariations(c4Compiled, 'white').length, 3);
-  assert.equal(filterFamilyVariations(c4Compiled, 'black').length, 0);
 });

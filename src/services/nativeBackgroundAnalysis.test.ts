@@ -1,6 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildNativeGameJobSpec } from './nativeBackgroundAnalysis';
+import {
+  buildNativeGameJobSpec,
+  mapNativeStatusToTelemetryWorkers,
+  NativeJobStatus,
+} from './nativeBackgroundAnalysis';
+import { computePerformanceMetrics } from '../utils/analysisPoolConfig';
 import { buildAnalyzedGame, RawLichessGameInput, RawPlyEvaluation } from '../utils/gameParser';
 
 function makeSampleRawGame(overrides?: Partial<RawLichessGameInput>): RawLichessGameInput {
@@ -118,4 +123,100 @@ test('Native Stockfish JSON plyEvals post-process cleanly via buildAnalyzedGame 
   assert.equal(analyzed.moves[6].classification, 'Great');
   assert.equal(analyzed.moves[6].greatMoveSpecial, 'sacrifice');
   assert.ok(Number.isFinite(analyzed.userAccuracy) && analyzed.userAccuracy > 80);
+});
+
+test('mapNativeStatusToTelemetryWorkers handles 4/4 active, 2/2 mixed booting, paused, completed, and legacy fallback', () => {
+  const baseStatus: NativeJobStatus = {
+    jobId: 'native_test_1',
+    state: 'running',
+    nativeEngineAvailable: true,
+    completedCount: 5,
+    totalCount: 20,
+    overallCompleted: 5,
+    overallTotal: 20,
+    depth: 14,
+    configuredWorkers: 4,
+    activeWorkers: 4,
+    threads: 1,
+    hashMb: 16,
+    engineId: 'Stockfish 17.1 ARM64',
+    workers: [
+      { workerId: 3, state: 'analyzing', gameId: 'g3', ply: 12, totalPlies: 40, nps: 200000, cacheHits: 4, cacheMisses: 10 },
+      { workerId: 1, state: 'analyzing', gameId: 'g1', ply: 20, totalPlies: 50, nps: 250000, cacheHits: 8, cacheMisses: 12 },
+      { workerId: 4, state: 'analyzing', gameId: 'g4', ply: 6, totalPlies: 30, nps: 180000, cacheHits: 1, cacheMisses: 5 },
+      { workerId: 2, state: 'analyzing', gameId: 'g2', ply: 15, totalPlies: 44, nps: 220000, cacheHits: 3, cacheMisses: 9 },
+    ],
+  };
+
+  // 1. 4/4 active workers sorted by workerId with summed NPS in computePerformanceMetrics
+  const workers4 = mapNativeStatusToTelemetryWorkers(baseStatus, 4);
+  assert.deepEqual(workers4.map((w) => w.workerId), [1, 2, 3, 4]);
+  assert.ok(workers4.every((w) => w.status === 'analyzing'));
+  const snap4 = computePerformanceMetrics({
+    analyzedCount: 5,
+    totalCount: 20,
+    elapsedMs: 10000,
+    configuredWorkers: 4,
+    cacheEnabled: true,
+    cacheHits: 16,
+    cacheMisses: 36,
+    engineId: baseStatus.engineId,
+    hashMb: 16,
+    depth: 14,
+    workers: workers4,
+  });
+  assert.equal(snap4.activeWorkers, 4);
+  assert.equal(snap4.totalNps, 850000);
+
+  // 2. 2/2 mixed booting + analyzing
+  const workers2 = mapNativeStatusToTelemetryWorkers(
+    {
+      ...baseStatus,
+      configuredWorkers: 2,
+      workers: [
+        { workerId: 1, state: 'analyzing', gameId: 'g1', ply: 10, totalPlies: 40, nps: 300000, cacheHits: 2, cacheMisses: 8 },
+        { workerId: 2, state: 'booting', gameId: 'g2', ply: 0, totalPlies: 36, nps: 12345, cacheHits: 0, cacheMisses: 0 },
+      ],
+    },
+    2
+  );
+  assert.equal(workers2[0].status, 'analyzing');
+  assert.equal(workers2[0].nps, 300000);
+  assert.equal(workers2[1].status, 'initializing');
+  assert.equal(workers2[1].nps, 0);
+
+  // 3. Paused forces 'paused' and 0 NPS
+  const workersPaused = mapNativeStatusToTelemetryWorkers(
+    { ...baseStatus, state: 'paused' },
+    4
+  );
+  assert.ok(workersPaused.every((w) => w.status === 'paused' && w.nps === 0));
+
+  // 4. Completed forces 'done' and 0 NPS
+  const workersDone = mapNativeStatusToTelemetryWorkers(
+    { ...baseStatus, state: 'completed' },
+    4
+  );
+  assert.ok(workersDone.every((w) => w.status === 'done' && w.nps === 0));
+
+  // 5. Legacy single-worker fallback when workers[] is absent
+  const legacyWorkers = mapNativeStatusToTelemetryWorkers(
+    {
+      ...baseStatus,
+      workers: undefined,
+      currentGameId: 'legacy_g1',
+      currentPly: 18,
+      currentTotalPlies: 60,
+      lastNps: 410000,
+      cacheHits: 7,
+    },
+    2
+  );
+  assert.equal(legacyWorkers.length, 1);
+  assert.equal(legacyWorkers[0].workerId, 1);
+  assert.equal(legacyWorkers[0].status, 'analyzing');
+  assert.equal(legacyWorkers[0].gameId, 'legacy_g1');
+  assert.equal(legacyWorkers[0].ply, 18);
+  assert.equal(legacyWorkers[0].totalPlies, 60);
+  assert.equal(legacyWorkers[0].nps, 410000);
 });

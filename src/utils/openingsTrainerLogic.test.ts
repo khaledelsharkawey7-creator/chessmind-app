@@ -31,7 +31,7 @@ function createMemoryStorage(): StorageLike & { store: Map<string, string> } {
 }
 
 test('compileOpeningCourse validates the entire Closed Sicilian tree with chess.js (6 lines, 3 White branches, 3 Black branching points)', () => {
-  assert.ok(OPENING_COURSES.length >= 27);
+  assert.ok(OPENING_COURSES.length >= 52);
   assert.ok(OPENING_COURSES.some((c) => c.id === 'closed-sicilian'));
   const compiled = compileOpeningCourse(CLOSED_SICILIAN_COURSE);
 

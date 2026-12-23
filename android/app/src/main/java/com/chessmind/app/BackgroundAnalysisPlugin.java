@@ -109,6 +109,8 @@ public class BackgroundAnalysisPlugin extends Plugin {
         res.put("available", bin != null);
         res.put("threads", NativeStockfishEngine.computeSafeThreads());
         res.put("hashMb", NativeStockfishEngine.MOBILE_HASH_MB);
+        res.put("maxWorkers", NativeStockfishEngine.MAX_NATIVE_WORKERS);
+        res.put("cpuCores", Math.max(1, Runtime.getRuntime().availableProcessors()));
         res.put("binaryPath", bin != null ? bin.getAbsolutePath() : "");
         call.resolve(res);
     }
@@ -149,6 +151,9 @@ public class BackgroundAnalysisPlugin extends Plugin {
     @PluginMethod
     public void startNativeBatch(PluginCall call) {
         try {
+            int requestedWorkers = call.getInt("workerCount", 2);
+            int clampedWorkers = NativeStockfishEngine.clampWorkerCount(requestedWorkers);
+
             JSONObject meta = new JSONObject();
             meta.put("jobId", call.getString("jobId", "job_" + System.currentTimeMillis()));
             meta.put("depth", call.getInt("depth", 14));
@@ -156,6 +161,7 @@ public class BackgroundAnalysisPlugin extends Plugin {
             meta.put("completedOffset", call.getInt("completedOffset", 0));
             meta.put("overallTotal", call.getInt("overallTotal", call.getInt("totalGames", 1)));
             meta.put("usePositionCache", call.getBoolean("usePositionCache", false));
+            meta.put("workerCount", clampedWorkers);
             meta.put("language", call.getString("language", "ar"));
 
             AnalysisForegroundService.commitAndStartNativeBatch(getContext(), meta);

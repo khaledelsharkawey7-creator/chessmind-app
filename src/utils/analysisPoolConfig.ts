@@ -393,3 +393,28 @@ export function resolvePerformancePanelDisplay(params: {
   };
 }
 
+const COMPLETION_PROGRESS_RE =
+  /^(اكتمل تحليل|completed analyzing|analysis complete)/i;
+
+/**
+ * Detects whether a progress status line is a completion summary message from a finished run.
+ */
+export function isCompletionProgressText(text: string): boolean {
+  const trimmed = String(text || '').trim();
+  if (!trimmed) return false;
+  return COMPLETION_PROGRESS_RE.test(trimmed);
+}
+
+/**
+ * Hides stale completion summary messages whenever an analysis run is actively running.
+ */
+export function resolveVisibleProgressText(
+  progressText: string,
+  isAnalyzing: boolean
+): string {
+  if (isAnalyzing && isCompletionProgressText(progressText)) {
+    return '';
+  }
+  return progressText;
+}
+
