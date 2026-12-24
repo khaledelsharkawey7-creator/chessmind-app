@@ -39,8 +39,8 @@ android {
     defaultConfig {
         applicationId "com.chessmind.app"
         minSdkVersion rootProject.ext.minSdkVersion
-        versionCode project.hasProperty('versionCode') ? project.property('versionCode').toString().toInteger() : 22
-        versionName project.hasProperty('versionName') ? project.property('versionName').toString() : "1.4.0"
+        versionCode project.hasProperty('versionCode') ? project.property('versionCode').toString().toInteger() : 24
+        versionName project.hasProperty('versionName') ? project.property('versionName').toString() : "1.4.1"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
