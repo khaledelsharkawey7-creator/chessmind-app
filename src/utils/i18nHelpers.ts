@@ -160,3 +160,18 @@ export function localizeFallbackOpeningName(name: string | undefined, language: 
   }
   return raw;
 }
+
+const RTL_BIDI_TOKEN_RE =
+  /(?:\d+\.{1,3}\s*(?:O-O-O|O-O|[KQRBN]?[a-h]?[1-8]?x?[a-h][1-8](?:=[QRBN])?[+#!?]*)|[+-]\d+(?:\.\d+)?(?:%|(?:\s*cp))?|\d+(?:\.\d+)?\s*cp\b|\d+\/\d+|\b(?:O-O-O|O-O)[+#!?]*|\b[A-Za-z0-9]+(?:[_-][A-Za-z0-9]+)+\b|\b\d+[A-Za-z][A-Za-z0-9_-]*\b|\b[KQRBN]?[a-h]?[1-8]?x?[a-h][1-8](?:=[QRBN])?[+#!?]+)/g;
+
+/**
+ * Wraps chess move notations (e.g. `8.Qd2`, `12...Nf6+`), signed numbers (`+8%`, `+2.5`),
+ * centipawn values (`180 cp`), ratios (`4/5`), castling (`O-O`), and compound usernames
+ * (`Opp_1`) with Unicode Left-to-Right Isolate markers (`\u2066...\u2069`) when rendering
+ * Arabic (RTL) copy so embedded LTR tokens never visually flip.
+ */
+export function isolateRtlLtrTokens(text: string, isAr: boolean): string {
+  if (!isAr || !text) return text;
+  return text.replace(RTL_BIDI_TOKEN_RE, (m) => `\u2066${m}\u2069`);
+}
+

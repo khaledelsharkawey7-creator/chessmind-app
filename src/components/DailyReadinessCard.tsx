@@ -44,7 +44,7 @@ import {
   snoozeCoachInsight,
   syncCoachMemoryStore,
 } from '../utils/coachInsightsEngine';
-import { formatGamesCount } from '../utils/i18nHelpers';
+import { formatGamesCount, isolateRtlLtrTokens } from '../utils/i18nHelpers';
 
 interface DailyReadinessCardProps {
   games: AnalyzedGame[];
@@ -55,7 +55,23 @@ interface DailyReadinessCardProps {
   onOpenGameAtPly?: (gameId: string, ply?: number) => void;
 }
 
+type CoachCardMode = 'improvements' | 'strengths';
+
 const getInsightIcon = (insight: CoachInsight, className: string) => {
+  if (insight.strengthKind) {
+    switch (insight.strengthKind) {
+      case 'opening':
+        return <BookOpen className={className} aria-hidden="true" />;
+      case 'phase':
+        return <Layers className={className} aria-hidden="true" />;
+      case 'conversion':
+        return <Award className={className} aria-hidden="true" />;
+      case 'calm_thinking':
+        return <Clock className={className} aria-hidden="true" />;
+      case 'accuracy_tactics':
+        return <Sparkles className={className} aria-hidden="true" />;
+    }
+  }
   switch (insight.detectorId) {
     case 'opening':
       return <BookOpen className={className} aria-hidden="true" />;
@@ -92,14 +108,6 @@ function formatRemainingRatedGamesAr(remaining: number): string {
   return `${remaining} مباريات مصنفة`;
 }
 
-const RTL_BIDI_TOKEN_RE =
-  /(?:\d+\.{1,3}\s*(?:O-O-O|O-O|[KQRBN]?[a-h]?[1-8]?x?[a-h][1-8](?:=[QRBN])?[+#!?]*)|[+-]\d+(?:\.\d+)?(?:%|(?:\s*cp))?|\d+(?:\.\d+)?\s*cp\b|\d+\/\d+|\b(?:O-O-O|O-O)[+#!?]*|\b[A-Za-z0-9]+(?:[_-][A-Za-z0-9]+)+\b|\b\d+[A-Za-z][A-Za-z0-9_-]*\b|\b[KQRBN]?[a-h]?[1-8]?x?[a-h][1-8](?:=[QRBN])?[+#])/g;
-
-function isolateRtlLtrTokens(text: string, isAr: boolean): string {
-  if (!isAr || !text) return text;
-  return text.replace(RTL_BIDI_TOKEN_RE, (m) => `\u2066${m}\u2069`);
-}
-
 export const DailyReadinessCard: React.FC<DailyReadinessCardProps> = ({
   games,
   allGames,
@@ -120,7 +128,9 @@ export const DailyReadinessCard: React.FC<DailyReadinessCardProps> = ({
   const [memoryStore, setMemoryStore] = useState<CoachMemoryStore>(() =>
     loadCoachMemoryStore(typeof window !== 'undefined' ? window.localStorage : null)
   );
+  const [activeMode, setActiveMode] = useState<CoachCardMode>('improvements');
   const [activeIndex, setActiveIndex] = useState<number>(0);
+  const [activeStrengthIndex, setActiveStrengthIndex] = useState<number>(0);
 
   const fullHistoryGames = allGames ?? games;
 
@@ -151,13 +161,18 @@ export const DailyReadinessCard: React.FC<DailyReadinessCardProps> = ({
     allCandidates,
     visibleCandidates,
     snoozedCandidates,
+    strengths,
   } = evaluation;
 
-  // Hide completely when there are no games yet, or when sample is sufficient and flat/unremarkable
+  // Hide completely when there are no games yet, or when sample is sufficient and neither improvements nor strengths exist
   if (games.length === 0) {
     return null;
   }
-  if (ratedGamesCount >= minRatedGamesRequired && allCandidates.length === 0) {
+  if (
+    ratedGamesCount >= minRatedGamesRequired &&
+    allCandidates.length === 0 &&
+    strengths.length === 0
+  ) {
     return null;
   }
 
@@ -169,6 +184,12 @@ export const DailyReadinessCard: React.FC<DailyReadinessCardProps> = ({
     Math.max(0, visibleCandidates.length - 1)
   );
   const activeInsight = visibleCandidates[safeIndex] ?? null;
+
+  const safeStrengthIndex = Math.min(
+    activeStrengthIndex,
+    Math.max(0, strengths.length - 1)
+  );
+  const activeStrength = strengths[safeStrengthIndex] ?? null;
 
   const minRemainingSnoozeGames = snoozedCandidates.reduce<number>(
     (minVal, candidate) => {
@@ -197,6 +218,14 @@ export const DailyReadinessCard: React.FC<DailyReadinessCardProps> = ({
   };
 
   const handlePrev = () => {
+    if (activeMode === 'strengths') {
+      if (strengths.length <= 1) return;
+      setActiveStrengthIndex((prev) => {
+        const clamped = Math.min(prev, strengths.length - 1);
+        return clamped === 0 ? strengths.length - 1 : clamped - 1;
+      });
+      return;
+    }
     if (visibleCandidates.length <= 1) return;
     setActiveIndex((prev) => {
       const clamped = Math.min(prev, visibleCandidates.length - 1);
@@ -205,6 +234,14 @@ export const DailyReadinessCard: React.FC<DailyReadinessCardProps> = ({
   };
 
   const handleNext = () => {
+    if (activeMode === 'strengths') {
+      if (strengths.length <= 1) return;
+      setActiveStrengthIndex((prev) => {
+        const clamped = Math.min(prev, strengths.length - 1);
+        return (clamped + 1) % strengths.length;
+      });
+      return;
+    }
     if (visibleCandidates.length <= 1) return;
     setActiveIndex((prev) => {
       const clamped = Math.min(prev, visibleCandidates.length - 1);
@@ -252,14 +289,14 @@ export const DailyReadinessCard: React.FC<DailyReadinessCardProps> = ({
     setActiveIndex(0);
   };
 
-  const handleActionClick = () => {
-    if (!activeInsight) return;
-    onAction?.(activeInsight.action);
+  const handleActionClick = (insight: CoachInsight | null) => {
+    if (!insight) return;
+    onAction?.(insight.action);
   };
 
-  const handleSpotlightJump = () => {
-    if (!activeInsight?.spotlight || !onOpenGameAtPly) return;
-    onOpenGameAtPly(activeInsight.spotlight.gameId, activeInsight.spotlight.ply);
+  const handleSpotlightJump = (insight: CoachInsight | null) => {
+    if (!insight?.spotlight || !onOpenGameAtPly) return;
+    onOpenGameAtPly(insight.spotlight.gameId, insight.spotlight.ply);
   };
 
   // Collapsed slim single-line toggle bar when hidden (including migrated legacy dismissed state)
@@ -392,7 +429,292 @@ export const DailyReadinessCard: React.FC<DailyReadinessCardProps> = ({
     );
   }
 
-  // All insights snoozed state
+  const PrevChevron = isAr ? ChevronRight : ChevronLeft;
+  const NextChevron = isAr ? ChevronLeft : ChevronRight;
+
+  const modeToggle = (
+    <div
+      role="tablist"
+      aria-label={isAr ? 'وضع كرت المدرب' : 'Coach insights mode'}
+      data-testid="coach-insight-mode-toggle"
+      className="inline-flex items-center p-0.5 rounded-lg border border-[var(--cm-border-strong)] bg-[var(--cm-surface)]/90 shrink-0"
+    >
+      <button
+        type="button"
+        role="tab"
+        aria-selected={activeMode === 'improvements'}
+        data-testid="coach-mode-improvements-btn"
+        onClick={() => setActiveMode('improvements')}
+        className={`px-2 py-0.5 rounded-md text-[11px] font-bold transition-colors whitespace-nowrap cm-press ${
+          activeMode === 'improvements'
+            ? 'bg-[var(--accent)] text-[var(--accent-text)] shadow-2xs'
+            : 'text-[var(--cm-text-muted)] hover:text-[var(--cm-text)]'
+        }`}
+      >
+        {isAr ? 'نقاط التحسين' : 'Improvements'}
+      </button>
+      <button
+        type="button"
+        role="tab"
+        aria-selected={activeMode === 'strengths'}
+        data-testid="coach-mode-strengths-btn"
+        onClick={() => setActiveMode('strengths')}
+        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-bold transition-colors whitespace-nowrap cm-press ${
+          activeMode === 'strengths'
+            ? 'bg-[var(--sem-good-bg)] text-[var(--sem-good-text)] ring-1 ring-inset ring-[var(--sem-good-border)]/50 shadow-2xs'
+            : 'text-[var(--cm-text-muted)] hover:text-[var(--cm-text)]'
+        }`}
+      >
+        <span>{isAr ? 'نقاط القوة' : 'Strengths'}</span>
+        {strengths.length > 0 && (
+          <span
+            dir="ltr"
+            style={{ unicodeBidi: 'isolate' }}
+            className={`text-[10px] font-mono px-1 rounded-full leading-tight ${
+              activeMode === 'strengths'
+                ? 'bg-[var(--sem-good-border)]/20 text-[var(--sem-good-text)]'
+                : 'bg-[var(--sem-good-bg)] text-[var(--sem-good-text)]'
+            }`}
+          >
+            {strengths.length}
+          </span>
+        )}
+      </button>
+    </div>
+  );
+
+  // Strengths Mode ("نقاط القوة" / Strengths)
+  if (activeMode === 'strengths') {
+    const strengthContainerClass =
+      'border-[var(--sem-good-border)]/35 border-s-[3px] border-s-[var(--sem-good-border)] bg-[var(--sem-good-bg)]';
+
+    return (
+      <section
+        data-testid="daily-readiness-card"
+        data-card-mode="strengths"
+        data-insight-detector={activeStrength?.detectorId ?? 'positive'}
+        data-insight-key={activeStrength?.patternKey ?? 'strength:empty'}
+        data-insight-severity="positive"
+        dir={isAr ? 'rtl' : 'ltr'}
+        aria-label={
+          activeStrength
+            ? isAr
+              ? activeStrength.titleAr
+              : activeStrength.titleEn
+            : isAr
+            ? 'نقاط القوة'
+            : 'Strengths'
+        }
+        className={`rounded-xl border px-3.5 py-3 shadow-2xs transition-colors cm-panel-slide ${strengthContainerClass}`}
+      >
+        {/* Top utility bar: Mode toggle + Rated badge on start, Pager + Hide on end */}
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
+          <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+            {modeToggle}
+            <span
+              data-testid="coach-insight-rated-badge"
+              className="inline-flex items-center px-2 py-0.5 rounded-full border border-[var(--sem-good-border)]/35 bg-[var(--cm-surface)]/85 text-[10px] font-semibold text-[var(--sem-good-text)] whitespace-nowrap"
+            >
+              {isAr ? 'المباريات المصنفة فقط' : 'Rated games only'}
+            </span>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+            {strengths.length > 1 && (
+              <div
+                data-testid="coach-insight-pager"
+                className="inline-flex items-center rounded-md border border-[var(--cm-border)] bg-[var(--cm-surface)]/80 overflow-hidden"
+              >
+                <button
+                  type="button"
+                  data-testid="coach-insight-prev-btn"
+                  onClick={handlePrev}
+                  aria-label={isAr ? 'نقطة القوة السابقة' : 'Previous strength'}
+                  title={isAr ? 'السابقة' : 'Previous'}
+                  className="p-1 hover:bg-[var(--cm-surface-alt)] text-[var(--cm-text-muted)] hover:text-[var(--cm-text)] transition-colors cm-press"
+                >
+                  <PrevChevron className="w-3.5 h-3.5" aria-hidden="true" />
+                </button>
+                <span
+                  data-testid="coach-insight-counter"
+                  dir="ltr"
+                  style={{ unicodeBidi: 'isolate' }}
+                  className="px-1.5 text-[10px] font-mono font-bold text-[var(--cm-text)] border-x border-[var(--cm-border)] [font-variant-numeric:tabular-nums]"
+                >
+                  {safeStrengthIndex + 1} / {strengths.length}
+                </span>
+                <button
+                  type="button"
+                  data-testid="coach-insight-next-btn"
+                  onClick={handleNext}
+                  aria-label={isAr ? 'نقطة القوة التالية' : 'Next strength'}
+                  title={isAr ? 'التالية' : 'Next'}
+                  className="p-1 hover:bg-[var(--cm-surface-alt)] text-[var(--cm-text-muted)] hover:text-[var(--cm-text)] transition-colors cm-press"
+                >
+                  <NextChevron className="w-3.5 h-3.5" aria-hidden="true" />
+                </button>
+              </div>
+            )}
+
+            <button
+              type="button"
+              data-testid="daily-readiness-hide-btn"
+              onClick={handleHide}
+              aria-expanded={true}
+              title={isAr ? 'إخفاء كرت النصائح' : 'Hide insights card'}
+              aria-label={isAr ? 'إخفاء كرت النصائح' : 'Hide insights card'}
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-[var(--cm-border)] bg-[var(--cm-surface)]/75 hover:bg-[var(--cm-surface)] text-[11px] font-semibold text-[var(--cm-text-muted)] hover:text-[var(--cm-text)] transition-colors shrink-0 whitespace-nowrap cm-press"
+            >
+              <EyeOff className="w-3 h-3 shrink-0" aria-hidden="true" />
+              <span>{isAr ? 'إخفاء' : 'Hide'}</span>
+            </button>
+          </div>
+        </div>
+
+        {activeStrength ? (
+          <div
+            key={activeStrength.patternKey}
+            className="flex items-start gap-2.5 min-w-0 cm-view-enter"
+          >
+            <div className="w-8 h-8 rounded-lg border border-[var(--sem-good-border)]/35 bg-[var(--cm-surface)]/85 flex items-center justify-center shrink-0 mt-0.5">
+              {getInsightIcon(activeStrength, 'w-4 h-4 text-[var(--sem-good-text)]')}
+            </div>
+
+            <div className="min-w-0 flex-1 space-y-2">
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                <h3 className="text-xs sm:text-sm font-bold text-[var(--cm-text)] [overflow-wrap:anywhere]">
+                  {isolateRtlLtrTokens(
+                    isAr ? activeStrength.titleAr : activeStrength.titleEn,
+                    isAr
+                  )}
+                </h3>
+                <span className="inline-flex items-center px-2 py-0.5 rounded-full border border-[var(--sem-good-border)]/35 bg-[var(--cm-surface)]/85 text-[10px] font-bold text-[var(--sem-good-text)]">
+                  {isAr
+                    ? activeStrength.categoryBadgeAr
+                    : activeStrength.categoryBadgeEn}
+                </span>
+              </div>
+
+              <p
+                data-testid="coach-strength-message"
+                className="text-xs leading-relaxed text-[var(--cm-text)]/90 [overflow-wrap:anywhere] [font-variant-numeric:tabular-nums]"
+              >
+                {isolateRtlLtrTokens(
+                  isAr ? activeStrength.messageAr : activeStrength.messageEn,
+                  isAr
+                )}
+              </p>
+
+              {/* Real Game Highlight Example + Open Position button */}
+              {activeStrength.spotlight && (
+                <div
+                  data-testid="coach-strength-spotlight"
+                  className="rounded-lg border border-[var(--sem-good-border)]/30 bg-[var(--cm-surface)]/75 px-2.5 py-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--cm-text)]"
+                >
+                  <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                    <CheckCircle2
+                      className="w-3.5 h-3.5 text-[var(--sem-good-text)] shrink-0"
+                      aria-hidden="true"
+                    />
+                    <span className="min-w-0 flex-1 text-[var(--cm-text)]/85 [overflow-wrap:anywhere] [font-variant-numeric:tabular-nums]">
+                      {isolateRtlLtrTokens(
+                        isAr
+                          ? activeStrength.spotlight.summaryAr
+                          : activeStrength.spotlight.summaryEn,
+                        isAr
+                      )}
+                    </span>
+                  </div>
+                  {onOpenGameAtPly && (
+                    <button
+                      type="button"
+                      data-testid="coach-strength-spotlight-btn"
+                      onClick={() => handleSpotlightJump(activeStrength)}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-[var(--sem-good-border)]/40 bg-[var(--sem-good-bg)] hover:opacity-90 text-[11px] font-bold text-[var(--sem-good-text)] shrink-0 whitespace-nowrap cm-press"
+                    >
+                      <span>{isAr ? 'افتح اللقطة' : 'Open Position'}</span>
+                      <ExternalLink className="w-3 h-3 shrink-0" aria-hidden="true" />
+                    </button>
+                  )}
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center justify-between gap-2.5 pt-0.5">
+                {/* Concise Metric Pills */}
+                <div
+                  data-testid="coach-strength-stats"
+                  className="flex flex-wrap items-center gap-1.5"
+                >
+                  {activeStrength.stats.map((stat, idx) => (
+                    <span
+                      key={`${stat.labelEn}-${idx}`}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-[var(--sem-good-border)]/25 bg-[var(--cm-surface)]/85 text-[11px] text-[var(--cm-text)] [font-variant-numeric:tabular-nums]"
+                    >
+                      <span className="text-[var(--cm-text-muted)]">
+                        {isAr ? stat.labelAr : stat.labelEn}:
+                      </span>
+                      <strong
+                        className="font-mono font-bold text-[var(--sem-good-text)]"
+                        dir="ltr"
+                        style={{ unicodeBidi: 'isolate' }}
+                      >
+                        {stat.value}
+                      </strong>
+                    </span>
+                  ))}
+                </div>
+
+                {/* Action Button */}
+                <button
+                  type="button"
+                  data-testid="coach-strength-action-btn"
+                  onClick={() => handleActionClick(activeStrength)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[var(--sem-good-border)]/45 bg-[var(--cm-surface)]/90 hover:bg-[var(--cm-surface)] text-[var(--sem-good-text)] text-xs font-bold shadow-2xs shrink-0 transition-colors cm-press"
+                >
+                  <span>
+                    {isAr
+                      ? activeStrength.action.labelAr
+                      : activeStrength.action.labelEn}
+                  </span>
+                  {isAr ? (
+                    <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
+                  ) : (
+                    <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+                  )}
+                </button>
+              </div>
+            </div>
+          </div>
+        ) : (
+          <div
+            data-testid="coach-strength-empty"
+            className="flex items-start gap-2.5 min-w-0 py-0.5"
+          >
+            <div className="w-8 h-8 rounded-lg border border-[var(--sem-good-border)]/35 bg-[var(--cm-surface)]/85 flex items-center justify-center shrink-0 mt-0.5">
+              <Award
+                className="w-4 h-4 text-[var(--sem-good-text)]"
+                aria-hidden="true"
+              />
+            </div>
+            <div className="min-w-0 flex-1 space-y-1">
+              <h3 className="text-xs sm:text-sm font-bold text-[var(--cm-text)]">
+                {isAr
+                  ? 'لم تتكوّن بعد عيّنة كافية لتأكيد نقطة قوة واضحة في هذا النطاق'
+                  : 'Not enough clear strength data in this filter yet'}
+              </h3>
+              <p className="text-xs leading-relaxed text-[var(--cm-text-muted)]">
+                {isAr
+                  ? 'العب بضع مباريات مصنفة إضافية أو وسّع الفلتر أعلاه لرصد أقوى افتتاحياتك ومراحلك ولقطاتك المميزة بأرقام موثوقة.'
+                  : 'Play a few more rated games or broaden your filters above to surface your best openings, sharpest phases, and highlight moves with reliable sample sizes.'}
+              </p>
+            </div>
+          </div>
+        )}
+      </section>
+    );
+  }
+
+  // Improvements Mode: All insights snoozed state
   if (allSnoozed) {
     const returnGames = Number.isFinite(minRemainingSnoozeGames)
       ? minRemainingSnoozeGames
@@ -401,6 +723,7 @@ export const DailyReadinessCard: React.FC<DailyReadinessCardProps> = ({
     return (
       <section
         data-testid="daily-readiness-snoozed-all"
+        data-card-mode="improvements"
         dir={isAr ? 'rtl' : 'ltr'}
         aria-label={
           isAr ? 'جميع النصائح مؤجلة مؤقتاً' : 'All coach insights snoozed'
@@ -408,21 +731,24 @@ export const DailyReadinessCard: React.FC<DailyReadinessCardProps> = ({
         className="rounded-xl border border-[var(--cm-border)] bg-[var(--cm-surface)] px-3.5 py-2.5 shadow-2xs transition-colors cm-panel-slide"
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2 min-w-0 text-xs">
-            <Clock
-              className="w-4 h-4 text-[var(--cm-text-muted)] shrink-0"
-              aria-hidden="true"
-            />
-            <span className="font-semibold text-[var(--cm-text)] [overflow-wrap:anywhere]">
-              {isAr
-                ? `تم تأجيل ${snoozedCandidates.length} نصائح مؤقتاً`
-                : `${snoozedCandidates.length} ${snoozedCandidates.length === 1 ? 'insight' : 'insights'} snoozed`}
-            </span>
-            <span className="text-[11px] text-[var(--cm-text-muted)] [font-variant-numeric:tabular-nums]">
-              {isAr
-                ? `(تعود تلقائياً بعد ${formatGamesCount(returnGames, 'ar')} مصنفة)`
-                : `(returns after ${formatGamesCount(returnGames, 'en')})`}
-            </span>
+          <div className="flex flex-wrap items-center gap-2 min-w-0 text-xs">
+            {modeToggle}
+            <div className="flex items-center gap-1.5 min-w-0">
+              <Clock
+                className="w-4 h-4 text-[var(--cm-text-muted)] shrink-0"
+                aria-hidden="true"
+              />
+              <span className="font-semibold text-[var(--cm-text)] [overflow-wrap:anywhere]">
+                {isAr
+                  ? `تم تأجيل ${snoozedCandidates.length} نصائح مؤقتاً`
+                  : `${snoozedCandidates.length} ${snoozedCandidates.length === 1 ? 'insight' : 'insights'} snoozed`}
+              </span>
+              <span className="text-[11px] text-[var(--cm-text-muted)] [font-variant-numeric:tabular-nums]">
+                {isAr
+                  ? `(تعود تلقائياً بعد ${formatGamesCount(returnGames, 'ar')} مصنفة)`
+                  : `(returns after ${formatGamesCount(returnGames, 'en')})`}
+              </span>
+            </div>
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
@@ -453,8 +779,74 @@ export const DailyReadinessCard: React.FC<DailyReadinessCardProps> = ({
     );
   }
 
+  // Improvements Mode: No recurring weaknesses detected, but strengths exist
   if (!activeInsight) {
-    return null;
+    if (strengths.length === 0) {
+      return null;
+    }
+
+    return (
+      <section
+        data-testid="daily-readiness-card"
+        data-card-mode="improvements"
+        dir={isAr ? 'rtl' : 'ltr'}
+        aria-label={
+          isAr ? 'لا توجد ثغرات متكررة في النطاق الحالي' : 'No recurring weaknesses found'
+        }
+        className="rounded-xl border border-[var(--cm-border)] bg-[var(--cm-surface)] px-3.5 py-3 shadow-2xs transition-colors cm-panel-slide"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+          <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+            {modeToggle}
+            <span
+              data-testid="coach-insight-rated-badge"
+              className="inline-flex items-center px-2 py-0.5 rounded-full border border-[var(--cm-border-strong)] bg-[var(--cm-surface)]/85 text-[10px] font-semibold text-[var(--cm-text-muted)] whitespace-nowrap"
+            >
+              {isAr ? 'المباريات المصنفة فقط' : 'Rated games only'}
+            </span>
+          </div>
+
+          <button
+            type="button"
+            data-testid="daily-readiness-hide-btn"
+            onClick={handleHide}
+            aria-expanded={true}
+            title={isAr ? 'إخفاء كرت النصائح' : 'Hide insights card'}
+            aria-label={isAr ? 'إخفاء كرت النصائح' : 'Hide insights card'}
+            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-[var(--cm-border)] bg-[var(--cm-surface)]/75 hover:bg-[var(--cm-surface)] text-[11px] font-semibold text-[var(--cm-text-muted)] hover:text-[var(--cm-text)] transition-colors shrink-0 whitespace-nowrap cm-press"
+          >
+            <EyeOff className="w-3 h-3 shrink-0" aria-hidden="true" />
+            <span>{isAr ? 'إخفاء' : 'Hide'}</span>
+          </button>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex items-center gap-2 min-w-0">
+            <CheckCircle2
+              className="w-4 h-4 text-[var(--sem-good-text)] shrink-0"
+              aria-hidden="true"
+            />
+            <span className="text-xs font-semibold text-[var(--cm-text)]">
+              {isAr
+                ? 'لا توجد ثغرة متكررة واضحة في هذا النطاق — استعرض نقاط قوتك المميزة.'
+                : 'No clear recurring weakness in this scope — check out your data-backed strengths.'}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setActiveMode('strengths')}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-[var(--sem-good-border)]/45 bg-[var(--sem-good-bg)] text-[var(--sem-good-text)] text-xs font-bold shrink-0 cm-press"
+          >
+            <span>{isAr ? 'عرض نقاط القوة' : 'View Strengths'}</span>
+            {isAr ? (
+              <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
+            ) : (
+              <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+            )}
+          </button>
+        </div>
+      </section>
+    );
   }
 
   const isHighSeverity = activeInsight.severity === 'high';
@@ -502,8 +894,6 @@ export const DailyReadinessCard: React.FC<DailyReadinessCardProps> = ({
       ? TrendingDown
       : Minus;
 
-  const PrevChevron = isAr ? ChevronRight : ChevronLeft;
-  const NextChevron = isAr ? ChevronLeft : ChevronRight;
   const snoozeTitle = isAr
     ? `تأجيل هذه النصيحة لمدة ${formatGamesCount(SNOOZE_RATED_GAMES_DURATION, 'ar')} مصنفة`
     : `Snooze this insight for ${formatGamesCount(SNOOZE_RATED_GAMES_DURATION, 'en')}`;
@@ -511,6 +901,7 @@ export const DailyReadinessCard: React.FC<DailyReadinessCardProps> = ({
   return (
     <section
       data-testid="daily-readiness-card"
+      data-card-mode="improvements"
       data-insight-detector={activeInsight.detectorId}
       data-insight-key={activeInsight.patternKey}
       data-insight-severity={activeInsight.severity}
@@ -518,9 +909,11 @@ export const DailyReadinessCard: React.FC<DailyReadinessCardProps> = ({
       aria-label={isAr ? activeInsight.titleAr : activeInsight.titleEn}
       className={`rounded-xl border px-3.5 py-3 shadow-2xs transition-colors cm-panel-slide ${containerClass}`}
     >
-      {/* Top utility bar: Rated + Trend badges on start, Pager + Restore + Snooze/Ack + Hide on end */}
+      {/* Top utility bar: Mode Toggle + Rated + Trend badges on start, Pager + Restore + Snooze/Ack + Hide on end */}
       <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
         <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+          {modeToggle}
+
           <span
             data-testid="coach-insight-rated-badge"
             className="inline-flex items-center px-2 py-0.5 rounded-full border border-[var(--cm-border-strong)] bg-[var(--cm-surface)]/85 text-[10px] font-semibold text-[var(--cm-text-muted)] whitespace-nowrap"
@@ -751,7 +1144,7 @@ export const DailyReadinessCard: React.FC<DailyReadinessCardProps> = ({
                 <button
                   type="button"
                   data-testid="coach-insight-spotlight-btn"
-                  onClick={handleSpotlightJump}
+                  onClick={() => handleSpotlightJump(activeInsight)}
                   className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-[var(--accent-border)] bg-[var(--accent-soft)] hover:opacity-90 text-[11px] font-bold text-[var(--accent)] shrink-0 whitespace-nowrap cm-press"
                 >
                   <span>{isAr ? 'افتح اللقطة' : 'View Moment'}</span>
@@ -821,7 +1214,7 @@ export const DailyReadinessCard: React.FC<DailyReadinessCardProps> = ({
             <button
               type="button"
               data-testid="coach-insight-action-btn"
-              onClick={handleActionClick}
+              onClick={() => handleActionClick(activeInsight)}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--accent)] text-[var(--accent-text)] hover:opacity-90 text-xs font-bold shadow-2xs shrink-0 cm-press"
             >
               <span>

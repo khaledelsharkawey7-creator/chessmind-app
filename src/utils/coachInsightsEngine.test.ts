@@ -20,15 +20,20 @@ import {
   CoachInsight,
   CoachStorageLike,
   deduplicateOverlappingWeaknesses,
+  detectAccuracyTacticsStrength,
+  detectBestOpeningStrength,
   detectBoardBlindspot,
+  detectCalmThinkingStrength,
   detectClockDecisionPattern,
   detectMissedWinConversion,
   detectOpeningWeakness,
+  detectPhaseOrConversionStrength,
   detectPhaseWeakness,
   detectPositiveProgress,
   detectTacticalThemeWeakness,
   detectTiltPattern,
   evaluateCoachInsights,
+  evaluateCoachStrengths,
   filterAnalyzedRatedGames,
   getSnoozeRemainingGames,
   hasLegacyDismissedInsights,
@@ -44,6 +49,7 @@ import {
   snoozeCoachInsightPattern,
   syncCoachMemoryStore,
 } from './coachInsightsEngine';
+import { isolateRtlLtrTokens } from './i18nHelpers';
 
 const BASE_NOW_MS = new Date(2026, 11, 22, 18, 0, 0).getTime();
 
@@ -1869,6 +1875,353 @@ test('Backward-move blindspot safely ignores legacy moves where secondBestWinPct
   );
   assert.equal(detectBoardBlindspot(filterAnalyzedRatedGames(legacyBlackGames)), null);
 });
+
+// ============================================================================
+// Coach Strengths Mode ("نقاط القوة" / Strengths) & RTL/LTR Token Isolation Tests
+// ============================================================================
+
+test('evaluateCoachStrengths returns empty state when rated games are below threshold or mostly unrated', () => {
+  const fewRated = Array.from({ length: 5 }, (_, i) =>
+    makeGame(i, {
+      rated: true,
+      result: 'win',
+      userAccuracy: 93,
+      userAcpl: 15,
+      eco: 'C50',
+      openingName: 'Italian Game',
+    })
+  );
+  const unratedWins = Array.from({ length: 10 }, (_, i) =>
+    makeGame(10 + i, {
+      rated: false,
+      result: 'win',
+      userAccuracy: 96,
+      userAcpl: 10,
+      eco: 'C50',
+      openingName: 'Italian Game',
+    })
+  );
+
+  const evalFew = evaluateCoachStrengths([...fewRated, ...unratedWins]);
+  assert.equal(evalFew.ratedGamesCount, 5);
+  assert.equal(evalFew.strengths.length, 0);
+  assert.equal(evalFew.activeStrength, null);
+
+  const fullEval = evaluateCoachInsights([...fewRated, ...unratedWins]);
+  assert.equal(fullEval.strengths.length, 0);
+  assert.equal(fullEval.activeStrength, null);
+});
+
+test('detectBestOpeningStrength ignores 1-3 game flukes and surfaces genuine >=4-game top opening with highlight', () => {
+  // 2-game 100%-win fluke in Evans Gambit must NOT qualify; 5-game strong Italian (4/5 = 80%) MUST qualify
+  const games: AnalyzedGame[] = [
+    ...Array.from({ length: 2 }, (_, i) =>
+      makeGame(i, {
+        rated: true,
+        eco: 'C51',
+        openingName: 'Evans Gambit',
+        userColor: 'white',
+        result: 'win',
+        userAccuracy: 94,
+        userAcpl: 14,
+      })
+    ),
+    ...Array.from({ length: 5 }, (_, i) =>
+      makeGame(10 + i, {
+        rated: true,
+        eco: 'C50',
+        openingName: 'Italian Game: Giuoco Piano',
+        userColor: 'white',
+        result: i < 4 ? 'win' : 'draw',
+        userAccuracy: 87,
+        userAcpl: 22,
+        moves: [
+          makeMove({
+            ply: 17,
+            moveNumber: 9,
+            phase: 'middlegame',
+            san: 'Nd5',
+            uci: 'c3d5',
+            cpLoss: 2,
+            accuracy: 99,
+            classification: i === 0 ? 'Great' : 'Best',
+            isTheory: false,
+          }),
+        ],
+      })
+    ),
+    ...Array.from({ length: 5 }, (_, i) =>
+      makeGame(20 + i, {
+        rated: true,
+        eco: 'B20',
+        openingName: 'Sicilian Defense',
+        userColor: 'black',
+        result: i < 2 ? 'win' : 'loss',
+        userAccuracy: 74,
+        userAcpl: 45,
+      })
+    ),
+  ];
+
+  // With only the 2-game fluke + 6 weak losses in another opening, no best opening should trigger
+  const onlyFlukeGames = [
+    ...games.slice(0, 2),
+    ...Array.from({ length: 6 }, (_, i) =>
+      makeGame(40 + i, {
+        rated: true,
+        eco: 'D00',
+        openingName: `Random Opening ${i}`,
+        result: 'loss',
+        userAccuracy: 65,
+        userAcpl: 68,
+      })
+    ),
+  ];
+  assert.equal(detectBestOpeningStrength(filterAnalyzedRatedGames(onlyFlukeGames)), null);
+
+  // Full set triggers C50 Italian Game with real highlight and open_opening action
+  const openingStrength = detectBestOpeningStrength(filterAnalyzedRatedGames(games));
+  assert.ok(openingStrength, 'expected best opening strength to trigger');
+  assert.equal(openingStrength.strengthKind, 'opening');
+  assert.equal(openingStrength.patternKey, 'strength:opening:C50:white');
+  assert.equal(openingStrength.action.kind, 'open_opening');
+  assert.ok(openingStrength.spotlight, 'expected real highlight example');
+  assert.equal(openingStrength.spotlight.playedSan, 'Nd5');
+  assert.equal(openingStrength.spotlight.ply, 17);
+  assert.ok(!/الـ[\u0621-\u064A]/.test(openingStrength.messageAr));
+  assertCleanInsightFields(openingStrength);
+});
+
+test('detectPhaseOrConversionStrength detects clinical winning conversion and sharpest endgame phase', () => {
+  // 1) Clinical winning conversion: 4/5 converted (+2.0) -> 80%
+  const conversionGames = Array.from({ length: 10 }, (_, i) =>
+    makeGame(i, {
+      rated: true,
+      result: i < 4 ? 'win' : i === 4 ? 'draw' : 'loss',
+      userAccuracy: i < 4 ? 89 : 74,
+      userAcpl: i < 4 ? 20 : 48,
+      reachedPlus2: i < 5,
+      convertedPlus2: i < 4,
+      moves: [
+        makeMove({
+          ply: 43,
+          moveNumber: 22,
+          phase: 'endgame',
+          san: 'Rf7+',
+          uci: 'f1f7',
+          moveKind: 'check',
+          cpLoss: 0,
+          accuracy: 100,
+          classification: i === 0 ? 'Great' : 'Best',
+          isTheory: false,
+        }),
+      ],
+    })
+  );
+
+  const convStrength = detectPhaseOrConversionStrength(
+    filterAnalyzedRatedGames(conversionGames)
+  );
+  assert.ok(convStrength);
+  assert.equal(convStrength.strengthKind, 'conversion');
+  assert.equal(convStrength.patternKey, 'strength:conversion');
+  assert.ok(convStrength.spotlight);
+  assert.equal(convStrength.spotlight.playedSan, 'Rf7+');
+  assert.equal(convStrength.spotlight.ply, 43);
+  assertCleanInsightFields(convStrength);
+
+  // 2) Sharpest Endgame Phase (no reachedPlus2 conversion games, strong endgame accuracy vs weak middlegame)
+  const endgamePhaseGames = Array.from({ length: 8 }, (_, i) =>
+    makeGame(100 + i, {
+      rated: true,
+      reachedPlus2: false,
+      convertedPlus2: false,
+      userAccuracy: 80,
+      userAcpl: 34,
+      moves: [
+        // Middlegame: mediocre (~70%)
+        ...Array.from({ length: 4 }, (_, mIdx) =>
+          makeMove({
+            ply: 15 + mIdx * 2,
+            phase: 'middlegame',
+            san: 'Be3',
+            cpLoss: 75,
+            accuracy: 70,
+            classification: 'Inaccuracy',
+            isTheory: false,
+          })
+        ),
+        // Endgame: sharp (~93%, low ACPL 8)
+        ...Array.from({ length: 4 }, (_, eIdx) =>
+          makeMove({
+            ply: 41 + eIdx * 2,
+            phase: 'endgame',
+            san: eIdx === 0 ? 'Kf5' : 'Kd4',
+            cpLoss: 8,
+            accuracy: 94,
+            classification: eIdx === 0 && i === 0 ? 'Great' : 'Best',
+            isTheory: false,
+          })
+        ),
+      ],
+    })
+  );
+
+  const phaseStrength = detectPhaseOrConversionStrength(
+    filterAnalyzedRatedGames(endgamePhaseGames)
+  );
+  assert.ok(phaseStrength);
+  assert.equal(phaseStrength.strengthKind, 'phase');
+  assert.equal(phaseStrength.patternKey, 'strength:phase:endgame');
+  assert.ok(phaseStrength.spotlight);
+  assert.equal(phaseStrength.spotlight.playedSan, 'Kf5');
+  assertCleanInsightFields(phaseStrength);
+});
+
+test('detectCalmThinkingStrength quantifies accuracy boost on thoughtful moves vs rushed moves', () => {
+  const calmGames = Array.from({ length: 8 }, (_, i) =>
+    makeGame(200 + i, {
+      rated: true,
+      initialClockSeconds: 600,
+      userAccuracy: 81,
+      userAcpl: 32,
+      moves: [
+        // 2 calm moves per game (16 total, >= 15s, ~94% acc)
+        makeMove({
+          ply: 17,
+          phase: 'middlegame',
+          san: 'Bxf7+',
+          moveKind: 'check',
+          timeSpentSeconds: 22,
+          cpLoss: 0,
+          accuracy: 99,
+          classification: i === 0 ? 'Great' : 'Best',
+          isTheory: false,
+        }),
+        makeMove({
+          ply: 21,
+          phase: 'middlegame',
+          san: 'Re1',
+          timeSpentSeconds: 18,
+          cpLoss: 10,
+          accuracy: 91,
+          classification: 'Best',
+          isTheory: false,
+        }),
+        // 2 rushed moves per game (16 total, <= 4s, ~64% acc)
+        makeMove({
+          ply: 25,
+          phase: 'middlegame',
+          san: 'h3',
+          timeSpentSeconds: 2,
+          cpLoss: 145,
+          accuracy: 60,
+          classification: 'Mistake',
+          isTheory: false,
+        }),
+        makeMove({
+          ply: 29,
+          phase: 'middlegame',
+          san: 'a3',
+          timeSpentSeconds: 3,
+          cpLoss: 95,
+          accuracy: 68,
+          classification: 'Inaccuracy',
+          isTheory: false,
+        }),
+      ],
+    })
+  );
+
+  const calmStrength = detectCalmThinkingStrength(filterAnalyzedRatedGames(calmGames));
+  assert.ok(calmStrength, 'expected calm thinking strength to trigger');
+  assert.equal(calmStrength.strengthKind, 'calm_thinking');
+  assert.equal(calmStrength.patternKey, 'strength:calm_thinking');
+  assert.ok(calmStrength.spotlight);
+  assert.equal(calmStrength.spotlight.playedSan, 'Bxf7+');
+  assert.ok(calmStrength.spotlight.summaryEn.includes('22s'));
+  assert.ok(calmStrength.spotlight.summaryAr.includes('22'));
+  assertCleanInsightFields(calmStrength);
+
+  // When calm accuracy is NOT better than fast accuracy, detector stays silent
+  const flatClockGames = calmGames.map((g) => ({
+    ...g,
+    moves: g.moves.map((m) => ({ ...m, accuracy: 82, classification: 'Good' as MoveClassification })),
+  }));
+  assert.equal(detectCalmThinkingStrength(filterAnalyzedRatedGames(flatClockGames)), null);
+});
+
+test('detectAccuracyTacticsStrength highlights Great moves and never picks blunders as positive spotlights', () => {
+  const strongGames = Array.from({ length: 10 }, (_, i) =>
+    makeGame(300 + i, {
+      rated: true,
+      result: 'win',
+      userAccuracy: 87,
+      userAcpl: 21,
+      blunders: 0,
+      moves: [
+        makeMove({
+          ply: 15,
+          phase: 'middlegame',
+          san: 'Qh5',
+          cpLoss: 290,
+          accuracy: 15,
+          classification: 'Blunder',
+          isTheory: false,
+        }),
+        makeMove({
+          ply: 23,
+          phase: 'middlegame',
+          san: 'Rxd7!',
+          moveKind: 'capture',
+          cpLoss: 0,
+          accuracy: 100,
+          classification: i < 4 ? 'Great' : 'Best',
+          isTheory: false,
+        }),
+      ],
+    })
+  );
+
+  const accStrength = detectAccuracyTacticsStrength(filterAnalyzedRatedGames(strongGames));
+  assert.ok(accStrength);
+  assert.equal(accStrength.strengthKind, 'accuracy_tactics');
+  assert.ok(accStrength.spotlight);
+  assert.equal(accStrength.spotlight.playedSan, 'Rxd7!');
+  assert.notEqual(accStrength.spotlight.playedSan, 'Qh5');
+  assertCleanInsightFields(accStrength);
+
+  // Also verify evaluateCoachInsights returns strengths alongside improvements
+  const combined = evaluateCoachInsights(strongGames);
+  assert.ok(combined.strengths.length >= 1);
+  assert.ok(combined.activeStrength);
+  for (const s of combined.strengths) {
+    assertCleanInsightFields(s);
+    assert.ok(!/الـ[\u0621-\u064A]/.test(s.messageAr), `unexpected tatweel in ${s.messageAr}`);
+    assert.ok(!/الـ[\u0621-\u064A]/.test(s.titleAr), `unexpected tatweel in ${s.titleAr}`);
+  }
+});
+
+test('isolateRtlLtrTokens isolates chess moves, units, signs, ratios, and usernames in Arabic without reversing English phrases', () => {
+  const sampleAr =
+    'تراجع في B90 — Sicilian Defense: Najdorf Variation: خطأ (8.Qd2) بدلاً من 12...Nf6+ ضد Opp_1 بفارق +12.5% ومتوسط 180 cp (4/5) ثم O-O-O ونقلة Qxd5!';
+  const isolated = isolateRtlLtrTokens(sampleAr, true);
+
+  assert.ok(isolated.includes('\u20668.Qd2\u2069'));
+  assert.ok(isolated.includes('\u206612...Nf6+\u2069'));
+  assert.ok(isolated.includes('\u2066Opp_1\u2069'));
+  assert.ok(isolated.includes('\u2066+12.5%\u2069'));
+  assert.ok(isolated.includes('\u2066180 cp\u2069'));
+  assert.ok(isolated.includes('\u20664/5\u2069'));
+  assert.ok(isolated.includes('\u2066O-O-O\u2069'));
+  assert.ok(isolated.includes('\u2066Qxd5!\u2069'));
+  // Multi-word opening title stays intact as a natural LTR phrase
+  assert.ok(isolated.includes('B90 — Sicilian Defense: Najdorf Variation'));
+
+  // English mode returns exact untouched string
+  assert.equal(isolateRtlLtrTokens(sampleAr, false), sampleAr);
+});
+
 
 
 
