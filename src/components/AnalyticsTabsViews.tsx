@@ -59,6 +59,7 @@ interface OpeningsAnalyticsProps extends CommonAnalyticsProps {
   games?: AnalyzedGame[];
   onOpenFetchPanel?: () => void;
   initialSearchQuery?: string;
+  initialExactFamilyName?: string;
   initialColorFilter?: OpeningColorFilter;
   filterRequestNonce?: number;
 }
@@ -153,6 +154,7 @@ export const OpeningsAnalyticsView: React.FC<OpeningsAnalyticsProps> = ({
   onOpenGameAtPly,
   onOpenFetchPanel,
   initialSearchQuery,
+  initialExactFamilyName,
   initialColorFilter,
   filterRequestNonce,
 }) => {
@@ -164,6 +166,9 @@ export const OpeningsAnalyticsView: React.FC<OpeningsAnalyticsProps> = ({
     Record<string, boolean>
   >({});
   const [searchQuery, setSearchQuery] = useState<string>(initialSearchQuery || '');
+  const [exactFamilyName, setExactFamilyName] = useState<string>(
+    initialExactFamilyName || ''
+  );
   const [colorFilter, setColorFilter] = useState<OpeningColorFilter>(
     initialColorFilter || 'all'
   );
@@ -171,9 +176,15 @@ export const OpeningsAnalyticsView: React.FC<OpeningsAnalyticsProps> = ({
   useEffect(() => {
     if (!filterRequestNonce) return;
     setSearchQuery(initialSearchQuery || '');
+    setExactFamilyName(initialExactFamilyName || '');
     setColorFilter(initialColorFilter || 'all');
     setOpeningsSubView('summary');
-  }, [filterRequestNonce, initialSearchQuery, initialColorFilter]);
+  }, [
+    filterRequestNonce,
+    initialSearchQuery,
+    initialExactFamilyName,
+    initialColorFilter,
+  ]);
 
   const toggleFamily = (familyKey: string) => {
     setExpandedFamilies((prev) => ({
@@ -183,13 +194,23 @@ export const OpeningsAnalyticsView: React.FC<OpeningsAnalyticsProps> = ({
   };
 
   const filteredWhiteFamilies = useMemo(
-    () => filterOpeningFamilies(analytics.whiteOpeningFamilies, searchQuery),
-    [analytics.whiteOpeningFamilies, searchQuery]
+    () =>
+      filterOpeningFamilies(
+        analytics.whiteOpeningFamilies,
+        searchQuery,
+        exactFamilyName
+      ),
+    [analytics.whiteOpeningFamilies, searchQuery, exactFamilyName]
   );
 
   const filteredBlackFamilies = useMemo(
-    () => filterOpeningFamilies(analytics.blackOpeningFamilies, searchQuery),
-    [analytics.blackOpeningFamilies, searchQuery]
+    () =>
+      filterOpeningFamilies(
+        analytics.blackOpeningFamilies,
+        searchQuery,
+        exactFamilyName
+      ),
+    [analytics.blackOpeningFamilies, searchQuery, exactFamilyName]
   );
 
   const hasActiveSearch = searchQuery.trim().length > 0;
@@ -565,7 +586,10 @@ export const OpeningsAnalyticsView: React.FC<OpeningsAnalyticsProps> = ({
             type="text"
             data-testid="openings-search-input"
             value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
+            onChange={(e) => {
+              setExactFamilyName('');
+              setSearchQuery(e.target.value);
+            }}
             placeholder={
               isAr
                 ? 'ابحث عن افتتاح أو تفريع أو رمز ECO (مثلاً Sicilian أو C50)...'
@@ -576,7 +600,10 @@ export const OpeningsAnalyticsView: React.FC<OpeningsAnalyticsProps> = ({
           {searchQuery && (
             <button
               type="button"
-              onClick={() => setSearchQuery('')}
+              onClick={() => {
+                setExactFamilyName('');
+                setSearchQuery('');
+              }}
               aria-label={isAr ? 'مسح البحث' : 'Clear search'}
               className="absolute top-1/2 -translate-y-1/2 end-2 p-1 rounded hover:bg-[var(--cm-surface-alt)] text-[var(--cm-text-muted)]"
             >

@@ -416,6 +416,7 @@ export default function App() {
   } | null>(null);
   const [openingsFilterRequest, setOpeningsFilterRequest] = useState<{
     query: string;
+    exactFamilyName?: string;
     color: OpeningColorFilter;
     nonce: number;
   } | null>(null);
@@ -424,8 +425,12 @@ export default function App() {
     (action: CoachInsightAction) => {
       switch (action.kind) {
         case 'open_opening':
+          if (action.ratedOnly) {
+            setGlobalRatedFilter('rated');
+          }
           setOpeningsFilterRequest({
-            query: action.eco || action.openingName,
+            query: action.familyName || action.eco || action.openingName,
+            exactFamilyName: action.familyName,
             color: action.color,
             nonce: Date.now(),
           });
@@ -4317,6 +4322,7 @@ export default function App() {
               onOpenGameAtPly={handleOpenGameAtPly}
               onOpenFetchPanel={() => setIsFetchPanelOpen(true)}
               initialSearchQuery={openingsFilterRequest?.query}
+              initialExactFamilyName={openingsFilterRequest?.exactFamilyName}
               initialColorFilter={openingsFilterRequest?.color}
               filterRequestNonce={openingsFilterRequest?.nonce}
             />

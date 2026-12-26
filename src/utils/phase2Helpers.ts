@@ -75,8 +75,14 @@ export type OpeningColorFilter = 'all' | 'white' | 'black';
  */
 export function filterOpeningFamilies(
   families: OpeningFamilyRow[],
-  query: string
+  query: string,
+  exactFamilyName?: string
 ): OpeningFamilyRow[] {
+  const exact = (exactFamilyName || '').trim().toLowerCase();
+  if (exact) {
+    return families.filter((fam) => fam.familyName.trim().toLowerCase() === exact);
+  }
+
   const q = query.trim().toLowerCase();
   if (!q) return families;
 

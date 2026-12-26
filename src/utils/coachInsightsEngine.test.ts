@@ -19,6 +19,9 @@ import {
   COACH_INSIGHTS_SNOOZE_STORAGE_KEY,
   CoachInsight,
   CoachStorageLike,
+  computeMeanEarlyPlayerCp,
+  computeMinBestOpeningSampleGames,
+  computeOpeningStrengthScore,
   deduplicateOverlappingWeaknesses,
   detectAccuracyTacticsStrength,
   detectBestOpeningStrength,
@@ -37,6 +40,7 @@ import {
   filterAnalyzedRatedGames,
   getSnoozeRemainingGames,
   hasLegacyDismissedInsights,
+  isDubiousOpponentOpening,
   isPatternSnoozed,
   LEGACY_READINESS_DISMISS_STORAGE_KEY,
   loadCoachInsightSnoozeStore,
@@ -50,6 +54,9 @@ import {
   syncCoachMemoryStore,
 } from './coachInsightsEngine';
 import { isolateRtlLtrTokens } from './i18nHelpers';
+import { computeComprehensiveAnalytics } from './analyticsEngine';
+import { filterOpeningFamilies } from './phase2Helpers';
+import { normalizeToPlayerCp } from './lilaFormulas';
 
 const BASE_NOW_MS = new Date(2026, 11, 22, 18, 0, 0).getTime();
 
@@ -1979,17 +1986,291 @@ test('detectBestOpeningStrength ignores 1-3 game flukes and surfaces genuine >=4
   ];
   assert.equal(detectBestOpeningStrength(filterAnalyzedRatedGames(onlyFlukeGames)), null);
 
-  // Full set triggers C50 Italian Game with real highlight and open_opening action
+  // Full set triggers Italian Game family with real highlight and exact family open_opening action
   const openingStrength = detectBestOpeningStrength(filterAnalyzedRatedGames(games));
   assert.ok(openingStrength, 'expected best opening strength to trigger');
   assert.equal(openingStrength.strengthKind, 'opening');
-  assert.equal(openingStrength.patternKey, 'strength:opening:C50:white');
+  assert.equal(openingStrength.patternKey, 'strength:opening:italian_game:white');
   assert.equal(openingStrength.action.kind, 'open_opening');
+  if (openingStrength.action.kind === 'open_opening') {
+    assert.equal(openingStrength.action.familyName, 'Italian Game');
+    assert.equal(openingStrength.action.ratedOnly, true);
+    assert.equal(openingStrength.action.color, 'white');
+  }
   assert.ok(openingStrength.spotlight, 'expected real highlight example');
   assert.equal(openingStrength.spotlight.playedSan, 'Nd5');
   assert.equal(openingStrength.spotlight.ply, 17);
   assert.ok(!/الـ[\u0621-\u064A]/.test(openingStrength.messageAr));
   assertCleanInsightFields(openingStrength);
+});
+
+test('detectBestOpeningStrength uses chess score (W + 0.5*D) with prior=10 & log2(n) so 20 games @ 72% beats 5/5', () => {
+  // Direct mathematical check on the ranking formula
+  const score5of5 = computeOpeningStrengthScore(5, 0, 5);
+  const score20at72 = computeOpeningStrengthScore(13, 3, 20); // 14.5/20 = 72.5%
+  assert.ok(
+    score20at72.rankMetric > score5of5.rankMetric,
+    `expected 20@72.5% (${score20at72.rankMetric.toFixed(4)}) > 5/5 (${score5of5.rankMetric.toFixed(4)})`
+  );
+  assert.equal(score20at72.points, 14.5);
+  assert.equal(Math.round(score20at72.scorePct), 73);
+
+  // Full detector test: 5/5 Ruy Lopez vs 20 games (13W-3D-4L = 72.5%) across Queen's Gambit sub-variations
+  const qgVariations = [
+    { eco: 'D06', name: "Queen's Gambit" },
+    { eco: 'D20', name: "Queen's Gambit Accepted" },
+    { eco: 'D30', name: "Queen's Gambit Declined" },
+    { eco: 'D35', name: "Queen's Gambit Declined: Exchange Variation" },
+  ];
+  const qgGames = Array.from({ length: 20 }, (_, i) => {
+    const v = qgVariations[i % qgVariations.length];
+    return makeGame(400 + i, {
+      rated: true,
+      userColor: 'white',
+      eco: v.eco,
+      openingName: v.name,
+      result: i < 13 ? 'win' : i < 16 ? 'draw' : 'loss',
+      userAccuracy: 83,
+      userAcpl: 26,
+      moves: [
+        makeMove({ ply: 8, moveNumber: 4, color: 'black', isUserMove: false, cpAfter: 35 }),
+        makeMove({
+          ply: 19,
+          moveNumber: 10,
+          color: 'white',
+          isUserMove: true,
+          san: 'cxd5',
+          cpAfter: 65,
+          cpLoss: 4,
+          accuracy: 98,
+          classification: 'Best',
+          isTheory: false,
+        }),
+      ],
+    });
+  });
+
+  const smallPerfectGames = Array.from({ length: 5 }, (_, i) =>
+    makeGame(450 + i, {
+      rated: true,
+      userColor: 'white',
+      eco: 'C65',
+      openingName: 'Ruy Lopez: Berlin Defense',
+      result: 'win',
+      userAccuracy: 91,
+      userAcpl: 16,
+      moves: [
+        makeMove({ ply: 8, moveNumber: 4, color: 'black', isUserMove: false, cpAfter: 25 }),
+        makeMove({ ply: 19, moveNumber: 10, san: 'Re1', cpAfter: 40, cpLoss: 2, accuracy: 99, classification: 'Best', isTheory: false }),
+      ],
+    })
+  );
+
+  // Add casual/unrated Queen's Gambit games that MUST NOT be counted in the card or in the rated-filtered Openings view
+  const casualQg = Array.from({ length: 2 }, (_, i) =>
+    makeGame(490 + i, {
+      rated: false,
+      userColor: 'white',
+      eco: 'D30',
+      openingName: "Queen's Gambit Declined",
+      result: 'win',
+      userAccuracy: 88,
+    })
+  );
+
+  const otherGames = Array.from({ length: 10 }, (_, i) =>
+    makeGame(470 + i, {
+      rated: true,
+      userColor: 'black',
+      eco: 'B20',
+      openingName: 'Sicilian Defense',
+      result: i < 4 ? 'win' : 'loss',
+      userAccuracy: 74,
+    })
+  );
+
+  const allGames = [...qgGames, ...smallPerfectGames, ...casualQg, ...otherGames];
+  const ratedPool = filterAnalyzedRatedGames(allGames);
+  const strength = detectBestOpeningStrength(ratedPool);
+
+  assert.ok(strength, 'expected Queen\'s Gambit family strength');
+  assert.equal(strength.patternKey, 'strength:opening:queens_gambit:white');
+  assert.equal(strength.evidenceGameIds.length, 20);
+  assert.equal(strength.action.kind, 'open_opening');
+  if (strength.action.kind === 'open_opening') {
+    assert.equal(strength.action.familyName, "Queen's Gambit");
+    assert.equal(strength.action.ratedOnly, true);
+
+    // Verify clicking "Review This Opening" filters OpeningsAnalyticsView to the EXACT same family & game count!
+    const analytics = computeComprehensiveAnalytics(ratedPool, 'en');
+    const filteredFamilies = filterOpeningFamilies(
+      analytics.whiteOpeningFamilies,
+      strength.action.familyName,
+      strength.action.familyName
+    );
+    assert.equal(filteredFamilies.length, 1);
+    assert.equal(filteredFamilies[0].familyName, "Queen's Gambit");
+    assert.equal(
+      filteredFamilies[0].gamesCount,
+      strength.evidenceGameIds.length,
+      'Openings tab family count must exactly match the Coach card count'
+    );
+  }
+  assertCleanInsightFields(strength);
+});
+
+test('detectBestOpeningStrength enforces dynamic sample size and excludes dubious gambits & early +1.2 opponent blunders for both White and Black', () => {
+  // Dynamic sample size checks
+  assert.equal(computeMinBestOpeningSampleGames(10), 5);
+  assert.equal(computeMinBestOpeningSampleGames(104), 7); // ~207 total games (~104 same color)
+  assert.equal(computeMinBestOpeningSampleGames(250), 12); // capped at 12
+
+  // Side-aware dubious opponent opening checks
+  assert.equal(isDubiousOpponentOpening('Englund Gambit 2.dxe5 Nc6 3.Nf3 Qe7', 'white'), true);
+  assert.equal(isDubiousOpponentOpening('Stafford Gambit', 'white'), true);
+  assert.equal(isDubiousOpponentOpening('Wayward Queen Attack', 'black'), true);
+  assert.equal(isDubiousOpponentOpening("Queen's Gambit", 'white'), false);
+  assert.equal(isDubiousOpponentOpening('Sicilian Defense', 'black'), false);
+
+  // 1) White facing Englund Gambit (even 8/8 wins) + small 4-game Italian fluke in a 110-White-game archive -> must NOT surface Englund or 4-game Italian
+  const englundGames = Array.from({ length: 8 }, (_, i) =>
+    makeGame(500 + i, {
+      rated: true,
+      userColor: 'white',
+      eco: 'A40',
+      openingName: 'Englund Gambit 2.dxe5 Nc6 3.Nf3 Qe7',
+      result: 'win',
+      userAccuracy: 86,
+      moves: [
+        makeMove({ ply: 6, moveNumber: 3, color: 'black', isUserMove: false, cpAfter: 185 }),
+      ],
+    })
+  );
+  const fillerWhite = Array.from({ length: 98 }, (_, i) =>
+    makeGame(520 + i, {
+      rated: true,
+      userColor: 'white',
+      eco: 'B00',
+      openingName: `Filler Opening ${i % 20}`,
+      result: i % 2 === 0 ? 'win' : 'loss',
+      userAccuracy: 76,
+    })
+  );
+  const tinyItalian = Array.from({ length: 4 }, (_, i) =>
+    makeGame(650 + i, {
+      rated: true,
+      userColor: 'white',
+      eco: 'C50',
+      openingName: 'Italian Game',
+      result: 'win',
+      userAccuracy: 90,
+    })
+  );
+  // 4 games < dynamic min (7 for 110 White games), Englund excluded -> returns null
+  assert.equal(
+    detectBestOpeningStrength(filterAnalyzedRatedGames([...englundGames, ...fillerWhite, ...tinyItalian])),
+    null
+  );
+
+  // 2) Early +1.2 pawn opponent-blunder guard for WHITE (non-denylisted opening name, +150 cp by move 4)
+  const whiteEarlyGiftGames = Array.from({ length: 6 }, (_, i) =>
+    makeGame(700 + i, {
+      rated: true,
+      userColor: 'white',
+      eco: 'C20',
+      openingName: 'Custom Center Line',
+      result: 'win',
+      userAccuracy: 88,
+      moves: [
+        makeMove({
+          ply: 8,
+          moveNumber: 4,
+          color: 'black',
+          isUserMove: false,
+          cpAfter: normalizeToPlayerCp(155, null, 'white'), // +155 cp for White
+        }),
+      ],
+    })
+  );
+  const neutralLosses = Array.from({ length: 6 }, (_, i) =>
+    makeGame(720 + i, {
+      rated: true,
+      userColor: 'white',
+      eco: 'D02',
+      openingName: 'London System',
+      result: 'loss',
+      userAccuracy: 72,
+    })
+  );
+  assert.equal(
+    detectBestOpeningStrength(filterAnalyzedRatedGames([...whiteEarlyGiftGames, ...neutralLosses])),
+    null
+  );
+
+  // 3) Early +1.2 pawn opponent-blunder guard for BLACK (player-perspective: White raw -160 cp -> Black normalized +160 cp!)
+  const blackEarlyGiftGames = Array.from({ length: 6 }, (_, i) =>
+    makeGame(750 + i, {
+      rated: true,
+      userColor: 'black',
+      eco: 'C20',
+      openingName: 'Custom Sharp Gambit Refutation',
+      result: 'win',
+      userAccuracy: 88,
+      moves: [
+        makeMove({
+          ply: 7,
+          moveNumber: 4,
+          color: 'white',
+          isUserMove: false,
+          // Raw White eval is -160 (Black is ahead by +1.6); gameParser normalizes to +160 for Black
+          cpAfter: normalizeToPlayerCp(-160, null, 'black'),
+        }),
+      ],
+    })
+  );
+  const earlyCheckBlackGift = computeMeanEarlyPlayerCp(blackEarlyGiftGames);
+  assert.equal(earlyCheckBlackGift.meanCp, 160);
+
+  // Meanwhile, a REAL solid Black opening (Caro-Kann) where White has a slight normal opening edge (+35 white -> -35 black) MUST survive and win!
+  const solidCaroKannBlack = Array.from({ length: 6 }, (_, i) =>
+    makeGame(770 + i, {
+      rated: true,
+      userColor: 'black',
+      eco: 'B12',
+      openingName: 'Caro-Kann Defense: Advance Variation',
+      result: i < 5 ? 'win' : 'draw',
+      userAccuracy: 85,
+      moves: [
+        makeMove({
+          ply: 8,
+          moveNumber: 4,
+          color: 'black',
+          isUserMove: true,
+          san: 'Bf5',
+          // Normal opening eval: White slightly better (+35 raw White -> -35 for Black)
+          cpAfter: normalizeToPlayerCp(35, null, 'black'),
+          cpLoss: 5,
+          accuracy: 96,
+          classification: 'Best',
+          isTheory: false,
+        }),
+      ],
+    })
+  );
+  const earlyCheckCaro = computeMeanEarlyPlayerCp(solidCaroKannBlack);
+  assert.equal(earlyCheckCaro.meanCp, -35);
+
+  const blackStrength = detectBestOpeningStrength(
+    filterAnalyzedRatedGames([...blackEarlyGiftGames, ...solidCaroKannBlack])
+  );
+  assert.ok(blackStrength, 'expected solid Caro-Kann as Black to pass while early +1.6 gift line is excluded');
+  assert.equal(blackStrength.patternKey, 'strength:opening:caro-kann_defense:black');
+  assert.equal(blackStrength.action.kind, 'open_opening');
+  if (blackStrength.action.kind === 'open_opening') {
+    assert.equal(blackStrength.action.familyName, 'Caro-Kann Defense');
+    assert.equal(blackStrength.action.color, 'black');
+  }
+  assertCleanInsightFields(blackStrength);
 });
 
 test('detectPhaseOrConversionStrength detects clinical winning conversion and sharpest endgame phase', () => {

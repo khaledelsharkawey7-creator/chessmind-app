@@ -10,6 +10,7 @@ import {
 } from './mistakeClassifier';
 import { formatGamesCount, formatMistakesCount } from './i18nHelpers';
 import { normalizeFenToPositionKey } from './openingKnowledge';
+import { extractOpeningFamily } from './analyticsEngine';
 
 export type CoachDetectorId =
   | 'opening'
@@ -72,6 +73,10 @@ export type CoachInsightAction =
       kind: 'open_opening';
       eco: string;
       openingName: string;
+      /** When set, filters Openings tab strictly to this Opening Family (`extractOpeningFamily`). */
+      familyName?: string;
+      /** When true, ensures the Openings tab is scoped to Rated games so counts match the card. */
+      ratedOnly?: boolean;
       color: PlayerColor;
       gameIds: string[];
       labelAr: string;
@@ -4247,91 +4252,273 @@ export function detectPhaseOrConversionStrength(
   return conversionInsight ?? bestPhaseInsight;
 }
 
+export const OPENING_STRENGTH_PRIOR_GAMES = 10;
+export const EARLY_OPENING_BLUNDER_CP_THRESHOLD = 120; // +1.2 pawns from the tracked player's perspective
+
+const DUBIOUS_OPPONENT_OPENINGS_VS_WHITE_RE =
+  /\b(englund gambit|stafford gambit|latvian gambit|elephant gambit|damiano'?s? defense|borg defense|st\.?\s*george defense|goldsmith defense|grob'?s?\s+(?:defense|attack|opening)|barnes defense|fred defense|carr defense|lemming defense)\b/i;
+
+const DUBIOUS_OPPONENT_OPENINGS_VS_BLACK_RE =
+  /\b(wayward queen|scholar'?s? mate|bongcloud|grob'?s?\s+(?:attack|opening)|barnes opening|sodium attack|amar opening|kadas opening|ware opening|clemenz opening|desprez opening|fried liver)\b/i;
+
 /**
- * Strength Detector 2: Best Performing Opening.
- * Requires at least `MIN_OPENING_SAMPLE_GAMES` (4) rated games so 1-game flukes never dominate.
+ * Dynamic minimum sample size for Best Opening strength scaled to the user's same-color
+ * rated archive size: floor 5 games, ~6% of same-color rated games, capped at 12.
+ */
+export function computeMinBestOpeningSampleGames(
+  colorRatedGamesCount: number
+): number {
+  const safeCount = Math.max(0, Math.floor(colorRatedGamesCount));
+  return Math.max(5, Math.min(12, Math.ceil(safeCount * 0.06)));
+}
+
+/**
+ * Computes chess score (wins + 0.5 * draws), Bayesian smoothed score with prior=10
+ * (5.0 pts / 10 games), and volume-weighted ranking metric `(smoothedScore - 0.5) * log2(games)`.
+ */
+export function computeOpeningStrengthScore(
+  wins: number,
+  draws: number,
+  gamesCount: number
+): {
+  points: number;
+  scorePct: number;
+  smoothedScore: number;
+  rankMetric: number;
+} {
+  if (gamesCount <= 0) {
+    return { points: 0, scorePct: 0, smoothedScore: 0.5, rankMetric: 0 };
+  }
+  const points = wins + 0.5 * draws;
+  const scorePct = (points / gamesCount) * 100;
+  const smoothedScore =
+    (points + OPENING_STRENGTH_PRIOR_GAMES * 0.5) /
+    (gamesCount + OPENING_STRENGTH_PRIOR_GAMES);
+  const rankMetric =
+    gamesCount > 1 ? (smoothedScore - 0.5) * Math.log2(gamesCount) : 0;
+  return { points, scorePct, smoothedScore, rankMetric };
+}
+
+/**
+ * Side-aware filter excluding rare, dubious opponent-imposed gambits/traps
+ * (e.g., Englund/Stafford/Latvian when playing White; Wayward Queen/Bongcloud when playing Black).
+ */
+export function isDubiousOpponentOpening(
+  openingLabel: string | undefined,
+  userColor: PlayerColor
+): boolean {
+  const cleaned = String(openingLabel || '').trim();
+  if (!cleaned) return false;
+  return userColor === 'white'
+    ? DUBIOUS_OPPONENT_OPENINGS_VS_WHITE_RE.test(cleaned)
+    : DUBIOUS_OPPONENT_OPENINGS_VS_BLACK_RE.test(cleaned);
+}
+
+/**
+ * Computes mean early-opening evaluation (within the first 5 full moves, ply <= 10)
+ * strictly from the tracked player's perspective.
+ *
+ * Note: `AnalyzedMove.cpAfter` and `mateAfter` are already normalized to the tracked
+ * player's perspective via `normalizeToPlayerCp(..., userColor)` in `gameParser.ts`
+ * (sign-flipped when `userColor === 'black'`), so positive values ALWAYS mean the tracked
+ * player is ahead for both White and Black.
+ */
+export function computeMeanEarlyPlayerCp(
+  games: readonly AnalyzedGame[]
+): { meanCp: number | null; gamesWithEarlyEval: number } {
+  let sum = 0;
+  let count = 0;
+
+  for (const g of games) {
+    if (!Array.isArray(g.moves) || g.moves.length === 0) continue;
+    let latestEarlyMove: AnalyzedMove | null = null;
+
+    for (const m of g.moves) {
+      if (!m) continue;
+      const moveNum =
+        typeof m.moveNumber === 'number' && m.moveNumber > 0
+          ? m.moveNumber
+          : Math.ceil((m.ply || 0) / 2);
+      const isWithinFirst5 =
+        (moveNum > 0 && moveNum <= 5) ||
+        (typeof m.ply === 'number' && m.ply > 0 && m.ply <= 10);
+      if (!isWithinFirst5) continue;
+
+      const hasEval =
+        (typeof m.cpAfter === 'number' && Number.isFinite(m.cpAfter)) ||
+        (typeof m.mateAfter === 'number' && Number.isFinite(m.mateAfter));
+      if (!hasEval) continue;
+
+      if (!latestEarlyMove || (m.ply || 0) >= (latestEarlyMove.ply || 0)) {
+        latestEarlyMove = m;
+      }
+    }
+
+    if (!latestEarlyMove) continue;
+
+    let playerCp: number;
+    if (
+      typeof latestEarlyMove.mateAfter === 'number' &&
+      Number.isFinite(latestEarlyMove.mateAfter) &&
+      latestEarlyMove.mateAfter !== 0
+    ) {
+      playerCp = latestEarlyMove.mateAfter > 0 ? 500 : -500;
+    } else {
+      playerCp = Math.max(-500, Math.min(500, latestEarlyMove.cpAfter));
+    }
+
+    sum += playerCp;
+    count += 1;
+  }
+
+  return {
+    meanCp: count > 0 ? sum / count : null,
+    gamesWithEarlyEval: count,
+  };
+}
+
+/**
+ * Strength Detector 2: Best Performing Opening Family.
+ * - Groups on the Opening Family level (`extractOpeningFamily`) per color.
+ * - Uses dynamic minimum sample scaled to same-color rated volume (`max(5, 6% capped at 12)`).
+ * - Ranks by chess score (`wins + 0.5*draws`) with Bayesian smoothing (`prior=10`) weighted by `log2(games)`.
+ * - Filters out dubious opponent-imposed gambits/traps AND lines where opponents gift >= +1.2 pawns within move 5.
  */
 export function detectBestOpeningStrength(
   ratedGames: readonly AnalyzedGame[]
 ): CoachInsight | null {
   if (ratedGames.length < MIN_RATED_GAMES_FOR_INSIGHTS) return null;
 
-  type OpeningGroup = {
-    eco: string;
-    openingName: string;
+  const colorCounts: Record<PlayerColor, number> = { white: 0, black: 0 };
+  for (const g of ratedGames) {
+    const c: PlayerColor = g.userColor === 'black' ? 'black' : 'white';
+    colorCounts[c] += 1;
+  }
+
+  type OpeningFamilyGroup = {
+    familyName: string;
     color: PlayerColor;
+    ecos: Set<string>;
     games: AnalyzedGame[];
   };
 
-  const groups = new Map<string, OpeningGroup>();
+  const groups = new Map<string, OpeningFamilyGroup>();
 
   for (const g of ratedGames) {
-    const openingName = String(g.openingName || '').trim();
-    if (isGenericOpeningName(openingName)) continue;
-    const eco = String(g.eco || '').trim().toUpperCase();
+    const rawName = String(g.openingName || '').trim();
+    const rawEco = String(g.eco || '').trim().toUpperCase();
+    const { familyName } = extractOpeningFamily(rawName, rawEco, 'en');
+    if (
+      !familyName ||
+      familyName === 'Other' ||
+      familyName === 'أخرى' ||
+      isGenericOpeningName(familyName)
+    ) {
+      continue;
+    }
+
     const color: PlayerColor = g.userColor === 'black' ? 'black' : 'white';
-    const normName = normalizeOpeningSlug(openingName);
-    const key = `${eco}|${normName}|${color}`;
+    const key = `${normalizeOpeningSlug(familyName)}|${color}`;
 
     const existing = groups.get(key);
     if (existing) {
       existing.games.push(g);
+      if (rawEco && rawEco !== '?' && rawEco !== '—') existing.ecos.add(rawEco);
     } else {
+      const ecos = new Set<string>();
+      if (rawEco && rawEco !== '?' && rawEco !== '—') ecos.add(rawEco);
       groups.set(key, {
-        eco: eco || '—',
-        openingName,
+        familyName,
         color,
+        ecos,
         games: [g],
       });
     }
   }
 
-  let bestInsight: CoachInsight | null = null;
+  let bestCandidate: {
+    insight: CoachInsight;
+    rankMetric: number;
+    avgAcc: number;
+    gamesCount: number;
+  } | null = null;
 
   for (const group of groups.values()) {
-    if (group.games.length < MIN_OPENING_SAMPLE_GAMES) continue;
+    const minSample = computeMinBestOpeningSampleGames(colorCounts[group.color]);
+    if (group.games.length < minSample) continue;
+
+    // 1. Exclude dubious opponent-imposed gambits/traps (side-aware)
+    if (isDubiousOpponentOpening(group.familyName, group.color)) continue;
+    const dubiousRawCount = group.games.filter((g) =>
+      isDubiousOpponentOpening(g.openingName, group.color)
+    ).length;
+    if (dubiousRawCount / group.games.length >= 0.6) continue;
+
+    // 2. Engine early-blunder guard: exclude lines where opponents hand >= +1.2 pawns within move 5
+    const earlyEval = computeMeanEarlyPlayerCp(group.games);
+    if (
+      earlyEval.gamesWithEarlyEval >= Math.min(group.games.length, 3) &&
+      earlyEval.meanCp !== null &&
+      earlyEval.meanCp >= EARLY_OPENING_BLUNDER_CP_THRESHOLD
+    ) {
+      continue;
+    }
 
     const wins = group.games.filter((g) => g.result === 'win').length;
-    const winRate = (wins / group.games.length) * 100;
-    const scorePct = computeAvgScorePct(group.games);
+    const draws = group.games.filter((g) => g.result === 'draw').length;
+    const losses = group.games.length - wins - draws;
+    const { scorePct, smoothedScore, rankMetric } = computeOpeningStrengthScore(
+      wins,
+      draws,
+      group.games.length
+    );
+
     const avgAcc =
       group.games.reduce((sum, g) => sum + g.userAccuracy, 0) / group.games.length;
 
     const groupIds = new Set(group.games.map((g) => g.gameId));
     const otherGames = ratedGames.filter((g) => !groupIds.has(g.gameId));
-    const otherWinRate =
-      otherGames.length >= 2
-        ? (otherGames.filter((g) => g.result === 'win').length / otherGames.length) * 100
-        : null;
+    const otherScorePct =
+      otherGames.length >= 2 ? computeAvgScorePct(otherGames) : null;
 
-    const strongResult = winRate >= 62.5 || (scorePct >= 70 && winRate >= 55);
+    const strongResult = scorePct >= 62 && smoothedScore >= 0.55 && rankMetric > 0;
     const strongQuality = avgAcc >= 75;
     const standsOut =
-      otherWinRate === null || winRate >= otherWinRate + 5 || winRate >= 70;
+      otherScorePct === null || scorePct >= otherScorePct + 5 || scorePct >= 68;
 
     if (!strongResult || !strongQuality || !standsOut) continue;
 
-    const score = clampScore(
-      52 +
-        (winRate - 60) * 0.75 +
-        Math.max(0, avgAcc - 75) * 0.6 +
-        Math.min(12, (group.games.length - MIN_OPENING_SAMPLE_GAMES) * 2.5),
-      56,
-      95
+    if (bestCandidate) {
+      const metricDiff = rankMetric - bestCandidate.rankMetric;
+      if (metricDiff < -1e-6) continue;
+      if (
+        Math.abs(metricDiff) <= 1e-6 &&
+        avgAcc <= bestCandidate.avgAcc &&
+        group.games.length <= bestCandidate.gamesCount
+      ) {
+        continue;
+      }
+    }
+
+    const severityScore = clampScore(
+      54 + rankMetric * 55 + Math.max(0, avgAcc - 75) * 0.25,
+      58,
+      96
     );
 
-    if (bestInsight && score <= bestInsight.severityScore) continue;
+    const sortedEcos = Array.from(group.ecos).sort();
+    const ecoRange =
+      sortedEcos.length === 0
+        ? ''
+        : sortedEcos.length === 1
+        ? sortedEcos[0]
+        : `${sortedEcos[0]}–${sortedEcos[sortedEcos.length - 1]}`;
+    const displayLabel = ecoRange
+      ? `${ecoRange} — ${group.familyName}`
+      : group.familyName;
 
-    const ecoKeyPart =
-      group.eco && group.eco !== '—'
-        ? group.eco
-        : normalizeOpeningSlug(group.openingName).slice(0, 24);
     const colorAr = group.color === 'white' ? 'بالأبيض' : 'بالأسود';
     const colorEn = group.color === 'white' ? 'as White' : 'as Black';
-    const displayLabel =
-      group.eco && group.eco !== '—'
-        ? `${group.eco} — ${group.openingName}`
-        : group.openingName;
 
     const winGames = group.games.filter((g) => g.result === 'win');
     const highlightPool = winGames.length > 0 ? winGames : group.games;
@@ -4363,30 +4550,37 @@ export function detectBestOpeningStrength(
         ? ` and ${Math.round(openingMetrics.avgAcpl12)} cp opening ACPL`
         : '';
 
-    const evidenceIds = group.games.map((g) => g.gameId);
+    const recordClauseAr =
+      draws > 0
+        ? `${wins} فوز و${draws} تعادل من ${formatGamesCount(group.games.length, 'ar')}`
+        : `${wins} فوز من ${formatGamesCount(group.games.length, 'ar')}`;
+    const recordClauseEn = `${wins}W-${draws}D-${losses}L`;
 
-    bestInsight = {
+    const evidenceIds = group.games.map((g) => g.gameId);
+    const familyKeyPart = normalizeOpeningSlug(group.familyName).slice(0, 32);
+
+    const insight: CoachInsight = {
       detectorId: 'opening',
       strengthKind: 'opening',
-      patternKey: `strength:opening:${ecoKeyPart}:${group.color}`,
-      severityScore: score,
+      patternKey: `strength:opening:${familyKeyPart}:${group.color}`,
+      severityScore,
       severity: 'positive',
       titleAr: `أقوى افتتاحياتك: ${displayLabel} (${colorAr})`,
       titleEn: `Best Opening: ${displayLabel} (${colorEn})`,
       categoryBadgeAr: 'أفضل افتتاحية',
       categoryBadgeEn: 'Top Opening',
-      messageAr: `فزت بـ ${Math.round(winRate)}% من مبارياتك المصنفة في «${displayLabel}» ${colorAr} (${wins} فوز من ${formatGamesCount(group.games.length, 'ar')}) بمتوسط دقة ${formatOneDecimal(avgAcc)}%${acplClauseAr}.`,
-      messageEn: `You won ${Math.round(winRate)}% of your ${group.games.length} rated games in "${displayLabel}" ${colorEn} (${wins}/${group.games.length} wins) with ${formatOneDecimal(avgAcc)}% accuracy${acplClauseEn}.`,
+      messageAr: `حققت نسبة نقاط ${Math.round(scorePct)}% في عائلة «${group.familyName}» ${colorAr} (${recordClauseAr}) بمتوسط دقة ${formatOneDecimal(avgAcc)}%${acplClauseAr}.`,
+      messageEn: `You scored ${Math.round(scorePct)}% across ${group.games.length} rated games in the "${group.familyName}" family ${colorEn} (${recordClauseEn}) with ${formatOneDecimal(avgAcc)}% accuracy${acplClauseEn}.`,
       prescriptionAr:
         'اعتمد على هذه الافتتاحية كسلاح رئيسي في مبارياتك المصنفة وابنِ عليها تفريعات إضافية.',
       prescriptionEn:
-        'Keep relying on this opening as a core weapon in rated play and deepen a side line or two.',
+        'Keep relying on this opening family as a core weapon in rated play and deepen a side line or two.',
       ...(spotlight ? { spotlight } : {}),
       stats: [
         {
-          labelAr: 'نسبة الفوز',
-          labelEn: 'Win Rate',
-          value: `${Math.round(winRate)}%`,
+          labelAr: 'نسبة النقاط',
+          labelEn: 'Score',
+          value: `${Math.round(scorePct)}%`,
         },
         {
           labelAr: 'المباريات',
@@ -4402,17 +4596,26 @@ export function detectBestOpeningStrength(
       evidenceGameIds: evidenceIds,
       action: {
         kind: 'open_opening',
-        eco: group.eco === '—' ? '' : group.eco,
-        openingName: group.openingName,
+        eco: '',
+        openingName: group.familyName,
+        familyName: group.familyName,
+        ratedOnly: true,
         color: group.color,
         gameIds: evidenceIds,
         labelAr: 'مراجعة هذه الافتتاحية',
         labelEn: 'Review This Opening',
       },
     };
+
+    bestCandidate = {
+      insight,
+      rankMetric,
+      avgAcc,
+      gamesCount: group.games.length,
+    };
   }
 
-  return bestInsight;
+  return bestCandidate?.insight ?? null;
 }
 
 /**
