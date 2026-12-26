@@ -1,4 +1,13 @@
-import React, { startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, {
+  lazy,
+  startTransition,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { Capacitor } from '@capacitor/core';
 import { App as CapacitorApp } from '@capacitor/app';
 import {
@@ -119,18 +128,48 @@ import {
   updatePuzzleSpacedRepetition,
 } from './utils/mistakeClassifier';
 import { computeComprehensiveAnalytics } from './utils/analyticsEngine';
-import { GameAnalysisView } from './components/GameAnalysisView';
-import { PuzzlesTrainerView } from './components/PuzzlesTrainerView';
-import { TrainingAndRegretView } from './components/TrainingAndRegretView';
-import {
-  MistakesAnalyticsView,
-  OpeningsAnalyticsView,
-  TacticsAndStrategyView,
-  TimeAndPsychologyView,
-} from './components/AnalyticsTabsViews';
-import { ExplorerBoardView } from './components/ExplorerBoardView';
-import { PersonalOpeningTreeView } from './components/PersonalOpeningTreeView';
-import { OpeningsTrainerView } from './components/OpeningsTrainerView';
+const GameAnalysisView = lazy(() =>
+  import('./components/GameAnalysisView').then((m) => ({ default: m.GameAnalysisView }))
+);
+const PuzzlesTrainerView = lazy(() =>
+  import('./components/PuzzlesTrainerView').then((m) => ({ default: m.PuzzlesTrainerView }))
+);
+const TrainingAndRegretView = lazy(() =>
+  import('./components/TrainingAndRegretView').then((m) => ({
+    default: m.TrainingAndRegretView,
+  }))
+);
+const OpeningsAnalyticsView = lazy(() =>
+  import('./components/analytics/OpeningsAnalyticsView').then((m) => ({
+    default: m.OpeningsAnalyticsView,
+  }))
+);
+const MistakesAnalyticsView = lazy(() =>
+  import('./components/analytics/MistakesAnalyticsView').then((m) => ({
+    default: m.MistakesAnalyticsView,
+  }))
+);
+const TacticsAndStrategyView = lazy(() =>
+  import('./components/analytics/TacticsAndStrategyView').then((m) => ({
+    default: m.TacticsAndStrategyView,
+  }))
+);
+const TimeAndPsychologyView = lazy(() =>
+  import('./components/analytics/TimeAndPsychologyView').then((m) => ({
+    default: m.TimeAndPsychologyView,
+  }))
+);
+const ExplorerBoardView = lazy(() =>
+  import('./components/ExplorerBoardView').then((m) => ({ default: m.ExplorerBoardView }))
+);
+const PersonalOpeningTreeView = lazy(() =>
+  import('./components/PersonalOpeningTreeView').then((m) => ({
+    default: m.PersonalOpeningTreeView,
+  }))
+);
+const OpeningsTrainerView = lazy(() =>
+  import('./components/OpeningsTrainerView').then((m) => ({ default: m.OpeningsTrainerView }))
+);
 import { ChessPieceSvg } from './components/ChessPiecesSvg';
 import { AnalysisPerformancePanel } from './components/AnalysisPerformancePanel';
 import { ChessMindLogo } from './components/ChessMindLogo';
@@ -2821,21 +2860,29 @@ export default function App() {
 
       {/* Single Game Full Analysis & Debug View */}
       {selectedGameForAnalysis ? (
-        <GameAnalysisView
-          game={selectedGameForAnalysis.game}
-          initialPly={selectedGameForAnalysis.initialPly}
-          language={language}
-          linkedUsernames={linkedUsernames}
-          playerCoachProfile={playerCoachProfile}
-          stockfishDepth={stockfishDepth}
-          isReanalyzing={isReanalyzingSingle}
-          reanalyzeProgressText={reanalyzeSingleText}
-          isBatchAnalyzing={isAnalyzing}
-          onReanalyzeLocally={handleReanalyzeSingleGameLocally}
-          onBackToDashboard={() =>
-            startTransition(() => setSelectedGameForAnalysis(null))
+        <Suspense
+          fallback={
+            <div className="flex-1 flex items-center justify-center p-8 text-xs font-semibold text-[var(--cm-text-muted)]">
+              {isAr ? 'جاري تحميل التحليل...' : 'Loading analysis...'}
+            </div>
           }
-        />
+        >
+          <GameAnalysisView
+            game={selectedGameForAnalysis.game}
+            initialPly={selectedGameForAnalysis.initialPly}
+            language={language}
+            linkedUsernames={linkedUsernames}
+            playerCoachProfile={playerCoachProfile}
+            stockfishDepth={stockfishDepth}
+            isReanalyzing={isReanalyzingSingle}
+            reanalyzeProgressText={reanalyzeSingleText}
+            isBatchAnalyzing={isAnalyzing}
+            onReanalyzeLocally={handleReanalyzeSingleGameLocally}
+            onBackToDashboard={() =>
+              startTransition(() => setSelectedGameForAnalysis(null))
+            }
+          />
+        </Suspense>
       ) : (
         <main
           className={`flex-1 w-full max-w-[1440px] mx-auto ${
@@ -4290,6 +4337,13 @@ export default function App() {
             </div>
           )}
 
+          <Suspense
+            fallback={
+              <div className="rounded-xl border border-[var(--cm-border)] bg-[var(--cm-surface)] p-8 text-center text-xs font-semibold text-[var(--cm-text-muted)]">
+                {isAr ? 'جاري تحميل القسم...' : 'Loading section...'}
+              </div>
+            }
+          >
           {/* ===================================================================== */}
           {/* 1B. OPENINGS TRAINER TAB (تعليم الافتتاحيات التفاعلي)                */}
           {/* ===================================================================== */}
@@ -4438,6 +4492,7 @@ export default function App() {
               language={language}
             />
           )}
+          </Suspense>
           </div>
           )}
         </main>

@@ -101,7 +101,7 @@ export const SUBTHEME_ENGLISH: Record<TacticalSubTheme, string> = {
 
 export const PHASE_ARABIC: Record<GamePhase, string> = {
   opening: 'الافتتاح',
-  middlegame: 'وسط اللعب',
+  middlegame: 'وسط الدور',
   endgame: 'النهاية',
 };
 
