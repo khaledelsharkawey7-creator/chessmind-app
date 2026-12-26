@@ -441,6 +441,13 @@ export default function App() {
           setPuzzleFilterPhase(action.phase);
           navigateToTab('tactics');
           break;
+        case 'open_tactics_theme':
+          setWarmupMode(false);
+          setCustomTrainingSession(null);
+          setPuzzleFilterPhase('all');
+          setPuzzleFilterTheme(action.theme);
+          navigateToTab('tactics');
+          break;
         case 'open_games_drawer':
           setGamesDrawer({
             title:
@@ -3709,8 +3716,15 @@ export default function App() {
               {/* Pattern-Detection Coach Insight Card (Rated Games Only, Silent by Default) */}
               <DailyReadinessCard
                 games={filteredGames}
+                allGames={games}
+                isNarrowFilterActive={
+                  globalPlatformScope !== 'all' ||
+                  !isAllTimeClassesSelected ||
+                  selectedColor !== 'all'
+                }
                 language={language}
                 onAction={handleCoachInsightAction}
+                onOpenGameAtPly={handleOpenGameAtPly}
               />
 
               {/* Top KPI Cards including Estimated Level, Average Accuracy, and ACPL */}
