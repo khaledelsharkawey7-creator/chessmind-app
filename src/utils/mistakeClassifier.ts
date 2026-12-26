@@ -111,20 +111,6 @@ export const PHASE_ENGLISH: Record<GamePhase, string> = {
   endgame: 'Endgame',
 };
 
-export function getPieceLabel(piece: string, language: AppLanguage): string {
-  return language === 'ar'
-    ? PIECE_ARABIC_NAMES[piece] || 'قطعة'
-    : PIECE_ENGLISH_NAMES[piece] || 'Piece';
-}
-
-export function getMoveKindLabel(moveKind: MoveKind, language: AppLanguage): string {
-  return language === 'ar' ? MOVE_KIND_ARABIC[moveKind] : MOVE_KIND_ENGLISH[moveKind];
-}
-
-export function getCategoryLabel(category: MistakeCategory, language: AppLanguage): string {
-  return language === 'ar' ? CATEGORY_ARABIC[category] : CATEGORY_ENGLISH[category];
-}
-
 export function getSubThemeLabel(subTheme: TacticalSubTheme, language: AppLanguage): string {
   return language === 'ar' ? SUBTHEME_ARABIC[subTheme] : SUBTHEME_ENGLISH[subTheme];
 }
@@ -241,15 +227,6 @@ export function detectGamePhase(fen: string, ply: number): GamePhase {
     return 'opening';
   }
   return 'middlegame';
-}
-
-/**
- * Determines whether a move is theory/book:
- * Within first 12 plies (6 full moves) with small evaluation change and standard opening development.
- */
-export function isOpeningBookMove(ply: number, cpBefore: number, cpAfter: number): boolean {
-  if (ply > 12) return false;
-  return Math.abs(cpBefore) <= 85 && Math.abs(cpAfter) <= 85 && Math.abs(cpBefore - cpAfter) <= 35;
 }
 
 /**

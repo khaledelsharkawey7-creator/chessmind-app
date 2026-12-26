@@ -16,7 +16,7 @@ import {
 } from './boardPolish';
 import { buildGameClockTimeline } from './clockRadar';
 import { classifyMoveSoundType, triggerChessHaptic } from './chessSound';
-import { AnalyzedGame, AnalyzedMove } from '../types/chess';
+import { AnalyzedMove } from '../types/chess';
 
 const START_FEN = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';
 

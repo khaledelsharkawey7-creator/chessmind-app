@@ -7,6 +7,7 @@ import {
   analyzeOpeningAndBoardShape,
   BoardShapeBadgeCategory,
 } from '../utils/openingShapeAnalyzer';
+import { isolateRtlLtrTokens } from '../utils/i18nHelpers';
 
 export interface OpeningPositionShapeCardProps {
   courseId: string;
@@ -18,14 +19,6 @@ export interface OpeningPositionShapeCardProps {
   currentFen: string;
   isWhatIfMode: boolean;
   language: AppLanguage;
-}
-
-const CHESS_BIDI_TOKEN_RE =
-  /\b(?:\d+\.{1,3}\s*[KQRBN]?[a-h]?[1-8]?x?[a-h][1-8](?:=[QRBN])?[+#]?|[KQRBN][a-h]?[1-8]?x?[a-h][1-8][+#]?|[a-h]x[a-h][1-8][+#]?|O-O-O|O-O|[a-h][1-8](?:\/[a-h][1-8])?|[a-h][1-8]\+[a-h][1-8]|[A-E]\d{2}(?:[–-][A-E]\d{2})?)\b/g;
-
-function isolateChessTokens(text: string, isAr: boolean): string {
-  if (!isAr || !text) return text;
-  return text.replace(CHESS_BIDI_TOKEN_RE, (m) => `\u2066${m}\u2069`);
 }
 
 function getBadgeStyle(
@@ -125,7 +118,7 @@ export const OpeningPositionShapeCard: React.FC<
             data-testid="opening-shape-name"
             className="text-xs font-extrabold text-[var(--cm-text)] leading-tight"
           >
-            {isolateChessTokens(opening.name, isAr)}
+            {isolateRtlLtrTokens(opening.name, isAr)}
           </span>
         </div>
 
@@ -150,13 +143,13 @@ export const OpeningPositionShapeCard: React.FC<
           data-testid="opening-shape-idea"
           className="text-[var(--cm-text)] font-medium line-clamp-2"
         >
-          {isolateChessTokens(opening.idea, isAr)}
+          {isolateRtlLtrTokens(opening.idea, isAr)}
         </p>
         <p
           data-testid="opening-shape-trumps"
           className="text-[var(--cm-text-muted)] line-clamp-2"
         >
-          {isolateChessTokens(opening.trumps, isAr)}
+          {isolateRtlLtrTokens(opening.trumps, isAr)}
         </p>
       </div>
 
@@ -174,7 +167,7 @@ export const OpeningPositionShapeCard: React.FC<
               badge.id
             )}`}
           >
-            {isolateChessTokens(badge.label, isAr)}
+            {isolateRtlLtrTokens(badge.label, isAr)}
           </span>
         ))}
       </div>

@@ -80,6 +80,7 @@ import {
   playChessMoveSound,
   triggerChessHaptic,
 } from '../utils/chessSound';
+import { isolateRtlLtrTokens } from '../utils/i18nHelpers';
 
 export interface OpeningsTrainerViewProps {
   language: AppLanguage;
@@ -134,14 +135,6 @@ interface WhatIfSandboxState {
 interface KnownWhatIfDetourBanner {
   whiteSan: string;
   ply: number;
-}
-
-const CHESS_TOKEN_RE =
-  /\b(?:\d+\.{1,3}\s*[KQRBN]?[a-h]?[1-8]?x?[a-h][1-8](?:=[QRBN])?[+#]?|[KQRBN][a-h]?[1-8]?x?[a-h][1-8][+#]?|[a-h]x[a-h][1-8][+#]?|O-O-O|O-O|[a-h][1-8])\b/g;
-
-function formatBidiText(text: string, isAr: boolean): string {
-  if (!isAr || !text) return text;
-  return text.replace(CHESS_TOKEN_RE, (m) => `\u2066${m}\u2069`);
 }
 
 function getStyleBadgeClass(style: OpeningMoveStyle): string {
@@ -1716,7 +1709,7 @@ export const OpeningsTrainerView: React.FC<OpeningsTrainerViewProps> = ({
                   {cc.course.title[language]}
                 </h2>
                 <p className="text-xs font-mono text-[var(--cm-text-muted)]">
-                  {formatBidiText(cc.course.subtitle[language], isAr)}
+                  {isolateRtlLtrTokens(cc.course.subtitle[language], isAr)}
                 </p>
               </div>
             </div>
@@ -1756,7 +1749,7 @@ export const OpeningsTrainerView: React.FC<OpeningsTrainerViewProps> = ({
           </div>
 
           <p className="text-xs text-[var(--cm-text-muted)] leading-relaxed">
-            {formatBidiText(cc.course.coachWelcome.coreIdea[language], isAr)}
+            {isolateRtlLtrTokens(cc.course.coachWelcome.coreIdea[language], isAr)}
           </p>
 
           {/* Course Progress Bar */}
@@ -2088,7 +2081,7 @@ export const OpeningsTrainerView: React.FC<OpeningsTrainerViewProps> = ({
                       </div>
 
                       <p className="text-xs text-[var(--cm-text-muted)] leading-relaxed">
-                        {formatBidiText(family.coreIdea[language], isAr)}
+                        {isolateRtlLtrTokens(family.coreIdea[language], isAr)}
                       </p>
 
                       {/* Aggregate Family Progress Bar */}
@@ -2149,7 +2142,7 @@ export const OpeningsTrainerView: React.FC<OpeningsTrainerViewProps> = ({
                         </span>
                       </div>
                       <p className="text-xs text-[var(--cm-text-muted)] leading-relaxed">
-                        {formatBidiText(activeFamily.coreIdea[language], isAr)}
+                        {isolateRtlLtrTokens(activeFamily.coreIdea[language], isAr)}
                       </p>
                     </div>
                   </div>
@@ -2214,7 +2207,7 @@ export const OpeningsTrainerView: React.FC<OpeningsTrainerViewProps> = ({
                         </span>
                       </div>
                       <p className="text-xs text-[var(--cm-text-muted)] leading-relaxed">
-                        {formatBidiText(
+                        {isolateRtlLtrTokens(
                           viewingCourse.course.coachWelcome.coreIdea[language],
                           isAr
                         )}
@@ -2340,7 +2333,7 @@ export const OpeningsTrainerView: React.FC<OpeningsTrainerViewProps> = ({
                             </span>
                           )}
                           <h3 className="text-sm font-bold text-[var(--cm-text)] leading-snug">
-                            {formatBidiText(line.title[language], isAr)}
+                            {isolateRtlLtrTokens(line.title[language], isAr)}
                           </h3>
                         </div>
                       </div>
@@ -2372,7 +2365,7 @@ export const OpeningsTrainerView: React.FC<OpeningsTrainerViewProps> = ({
                             </span>
                           )}
                         <span className="px-2 py-0.5 rounded-md border border-[var(--cm-border)] bg-[var(--cm-surface-alt)] font-mono font-bold text-[var(--cm-text)]">
-                          {formatBidiText(line.whiteSystemLabel[language], isAr)}
+                          {isolateRtlLtrTokens(line.whiteSystemLabel[language], isAr)}
                         </span>
                         <span
                           className={`px-2 py-0.5 rounded-md border font-bold ${getStyleBadgeClass(
@@ -2389,7 +2382,7 @@ export const OpeningsTrainerView: React.FC<OpeningsTrainerViewProps> = ({
                       </div>
 
                       <p className="text-xs text-[var(--cm-text-muted)] leading-relaxed">
-                        {formatBidiText(line.summary[language], isAr)}
+                        {isolateRtlLtrTokens(line.summary[language], isAr)}
                       </p>
                     </div>
 
@@ -2536,7 +2529,7 @@ export const OpeningsTrainerView: React.FC<OpeningsTrainerViewProps> = ({
                   {isAr ? 'وضع التعلّم الموجّه' : 'Guided Learn Mode'}
                 </span>
                 <span className="text-xs font-bold text-[var(--cm-text)] truncate">
-                  {formatBidiText(
+                  {isolateRtlLtrTokens(
                     activeLearnLine?.title[language] ?? course.title[language],
                     isAr
                   )}
@@ -2704,7 +2697,7 @@ export const OpeningsTrainerView: React.FC<OpeningsTrainerViewProps> = ({
                       {adoptEligibility.eco}
                     </span>
                     <span className="text-xs font-extrabold text-[var(--cm-text)] leading-snug">
-                      {formatBidiText(
+                      {isolateRtlLtrTokens(
                         isAr
                           ? adoptEligibility.openingNameAr
                           : adoptEligibility.openingNameEn,
@@ -2746,7 +2739,7 @@ export const OpeningsTrainerView: React.FC<OpeningsTrainerViewProps> = ({
                     <Sparkles className="w-4 h-4 shrink-0" />
                     <span>
                       {isAr
-                        ? formatBidiText(
+                        ? isolateRtlLtrTokens(
                             `ماذا لو لعب ${oppColorLabel} ${knownWhatIfDetour.whiteSan}؟ — نقلة معروفة في الافتتاح`,
                             true
                           )
@@ -2779,7 +2772,7 @@ export const OpeningsTrainerView: React.FC<OpeningsTrainerViewProps> = ({
                       <span className="text-xs font-extrabold text-[var(--cm-text)]">
                         {lastSandboxStep
                           ? isAr
-                            ? formatBidiText(
+                            ? isolateRtlLtrTokens(
                                 `وضع «ماذا لو؟» الحر — آخر نقلة: ${lastSandboxStep.moveNumber}${
                                   lastSandboxStep.color === 'black'
                                     ? '...'
@@ -2865,7 +2858,7 @@ export const OpeningsTrainerView: React.FC<OpeningsTrainerViewProps> = ({
                         </span>
                       </div>
                       <p className="text-xs sm:text-sm text-[var(--cm-text)] leading-relaxed">
-                        {formatBidiText(
+                        {isolateRtlLtrTokens(
                           activeSandboxAnalysis?.explanation ||
                             (isAr
                               ? `اضغط «تقدم / تكملة» ليلعب المحرك رد ${oppColorLabel}، أو اسحب أي قطعة لـ${oppColorLabel} بنفسك لتجربة نقلة أخرى.`
@@ -2904,7 +2897,7 @@ export const OpeningsTrainerView: React.FC<OpeningsTrainerViewProps> = ({
                         </span>
                       </div>
                       <p className="text-xs sm:text-sm text-[var(--cm-text)] leading-relaxed">
-                        {formatBidiText(
+                        {isolateRtlLtrTokens(
                           activeSandboxAnalysis.explanation,
                           isAr
                         )}
@@ -2940,7 +2933,7 @@ export const OpeningsTrainerView: React.FC<OpeningsTrainerViewProps> = ({
                         </span>
                       </div>
                       <p className="text-xs sm:text-sm text-[var(--cm-text)] leading-relaxed">
-                        {formatBidiText(
+                        {isolateRtlLtrTokens(
                           activeSandboxAnalysis.explanation,
                           isAr
                         )}
@@ -2979,7 +2972,7 @@ export const OpeningsTrainerView: React.FC<OpeningsTrainerViewProps> = ({
                         </span>
                       </div>
                       <p className="text-xs sm:text-sm text-[var(--cm-text)] leading-relaxed">
-                        {formatBidiText(
+                        {isolateRtlLtrTokens(
                           activeSandboxAnalysis?.explanation || '',
                           isAr
                         )}
@@ -3025,7 +3018,7 @@ export const OpeningsTrainerView: React.FC<OpeningsTrainerViewProps> = ({
                           <Play className="w-3.5 h-3.5 fill-current" />
                           <span>
                             {isAr
-                              ? formatBidiText(
+                              ? isolateRtlLtrTokens(
                                   `العب الرد المقترح (${activeSandboxAnalysis.suggestedUserMoveSan})`,
                                   true
                                 )
@@ -3094,7 +3087,7 @@ export const OpeningsTrainerView: React.FC<OpeningsTrainerViewProps> = ({
                         {course.coachWelcome.greeting[language]}
                       </p>
                       <p className="text-xs sm:text-sm text-[var(--cm-text-muted)] leading-relaxed">
-                        {formatBidiText(
+                        {isolateRtlLtrTokens(
                           course.coachWelcome.coreIdea[language],
                           isAr
                         )}
@@ -3120,7 +3113,7 @@ export const OpeningsTrainerView: React.FC<OpeningsTrainerViewProps> = ({
                     >
                       {currentLearnNode && (
                         <p className="text-xs sm:text-sm text-[var(--cm-text)] leading-relaxed">
-                          {formatBidiText(
+                          {isolateRtlLtrTokens(
                             currentLearnNode.explanation[language],
                             isAr
                           )}
@@ -3176,14 +3169,14 @@ export const OpeningsTrainerView: React.FC<OpeningsTrainerViewProps> = ({
                         <div className="p-2.5 rounded-lg bg-[var(--cm-surface-alt)] border border-[var(--cm-border)] text-xs text-[var(--cm-text)] leading-relaxed">
                           <span className="font-bold">
                             {isAr
-                              ? formatBidiText(
+                              ? isolateRtlLtrTokens(
                                   `لعب ${oppColorLabel} ${currentLearnNode.san}: `,
                                   true
                                 )
                               : `${oppColorLabel} played ${currentLearnNode.san}: `}
                           </span>
                           <span>
-                            {formatBidiText(
+                            {isolateRtlLtrTokens(
                               currentLearnNode.explanation[language],
                               isAr
                             )}
@@ -3225,7 +3218,7 @@ export const OpeningsTrainerView: React.FC<OpeningsTrainerViewProps> = ({
                               <span>{pMsg.title}</span>
                             </div>
                             <p className="text-[var(--cm-text)]">
-                              {formatBidiText(pMsg.body, isAr)}
+                              {isolateRtlLtrTokens(pMsg.body, isAr)}
                             </p>
                           </div>
                         );
@@ -3312,7 +3305,7 @@ export const OpeningsTrainerView: React.FC<OpeningsTrainerViewProps> = ({
                                 </div>
                               </div>
                               <p className="text-xs text-[var(--cm-text-muted)] leading-relaxed">
-                                {formatBidiText(
+                                {isolateRtlLtrTokens(
                                   (
                                     opt.branchChoiceSummary ?? opt.explanation
                                   )[language],
@@ -3331,14 +3324,14 @@ export const OpeningsTrainerView: React.FC<OpeningsTrainerViewProps> = ({
                         <div className="p-2.5 rounded-lg bg-[var(--cm-surface-alt)] border border-[var(--cm-border)] text-xs text-[var(--cm-text)] leading-relaxed">
                           <span className="font-bold">
                             {isAr
-                              ? formatBidiText(
+                              ? isolateRtlLtrTokens(
                                   `لعب ${oppColorLabel} ${currentLearnNode.san}: `,
                                   true
                                 )
                               : `${oppColorLabel} played ${currentLearnNode.san}: `}
                           </span>
                           <span>
-                            {formatBidiText(
+                            {isolateRtlLtrTokens(
                               currentLearnNode.explanation[language],
                               isAr
                             )}
@@ -3380,7 +3373,7 @@ export const OpeningsTrainerView: React.FC<OpeningsTrainerViewProps> = ({
                               <span>{pMsg.title}</span>
                             </div>
                             <p className="text-[var(--cm-text)]">
-                              {formatBidiText(pMsg.body, isAr)}
+                              {isolateRtlLtrTokens(pMsg.body, isAr)}
                             </p>
                           </div>
                         );
@@ -3413,7 +3406,7 @@ export const OpeningsTrainerView: React.FC<OpeningsTrainerViewProps> = ({
                           </span>
                         </div>
                         <p className="text-xs sm:text-sm text-[var(--cm-text)] leading-relaxed">
-                          {formatBidiText(
+                          {isolateRtlLtrTokens(
                             targetUserNextNode.explanation[language],
                             isAr
                           )}
@@ -3431,7 +3424,7 @@ export const OpeningsTrainerView: React.FC<OpeningsTrainerViewProps> = ({
                               <Play className="w-3 h-3 fill-current" />
                               <span>
                                 {isAr
-                                  ? formatBidiText(
+                                  ? isolateRtlLtrTokens(
                                       `العب الرد المقترح (${targetUserNextNode.san})`,
                                       true
                                     )
@@ -3466,7 +3459,7 @@ export const OpeningsTrainerView: React.FC<OpeningsTrainerViewProps> = ({
                             </span>
                           </div>
                           <p className="text-xs sm:text-sm text-[var(--cm-text)] leading-relaxed">
-                            {formatBidiText(
+                            {isolateRtlLtrTokens(
                               currentLearnNode.explanation[language],
                               isAr
                             )}
@@ -3489,7 +3482,7 @@ export const OpeningsTrainerView: React.FC<OpeningsTrainerViewProps> = ({
                     <div className="p-2.5 rounded-lg border border-[var(--sem-warn-border)]/45 bg-[var(--sem-warn-bg)] text-xs font-semibold text-[var(--sem-warn-text)] flex flex-wrap items-center justify-between gap-2">
                       <div className="flex items-center gap-2 min-w-0">
                         <AlertTriangle className="w-4 h-4 shrink-0" />
-                        <span>{formatBidiText(learnNudge, isAr)}</span>
+                        <span>{isolateRtlLtrTokens(learnNudge, isAr)}</span>
                       </div>
                       {pendingExploreMove && (
                         <button
@@ -3510,7 +3503,7 @@ export const OpeningsTrainerView: React.FC<OpeningsTrainerViewProps> = ({
                           <Sparkles className="w-3 h-3 text-[var(--accent)]" />
                           <span>
                             {isAr
-                              ? formatBidiText(
+                              ? isolateRtlLtrTokens(
                                   `جرّب ${pendingExploreMove.san} في «ماذا لو؟»`,
                                   true
                                 )
@@ -3695,7 +3688,7 @@ export const OpeningsTrainerView: React.FC<OpeningsTrainerViewProps> = ({
               {isAr ? 'وضع الاختبار' : 'Quiz Mode'}
             </span>
             <span className="text-xs font-bold text-[var(--cm-text)] truncate">
-              {formatBidiText(
+              {isolateRtlLtrTokens(
                 activeQuizLine?.title[language] ?? course.title[language],
                 isAr
               )}
@@ -3913,7 +3906,7 @@ export const OpeningsTrainerView: React.FC<OpeningsTrainerViewProps> = ({
                   ) : (
                     <XCircle className="w-4 h-4 shrink-0" />
                   )}
-                  <span>{formatBidiText(quizFeedback.text, isAr)}</span>
+                  <span>{isolateRtlLtrTokens(quizFeedback.text, isAr)}</span>
                 </div>
               )}
 

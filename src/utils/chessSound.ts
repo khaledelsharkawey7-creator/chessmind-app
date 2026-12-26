@@ -69,10 +69,6 @@ function readMutedFromStorage(): boolean {
   return false;
 }
 
-export function isChessSoundMuted(): boolean {
-  return readMutedFromStorage();
-}
-
 export function setChessSoundMuted(muted: boolean): void {
   cachedMutedState = muted;
   try {

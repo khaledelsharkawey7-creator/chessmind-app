@@ -53,8 +53,6 @@ test('isTrivialEqualRecapture filters routine queen, rook, and minor-piece recap
     false // illegal king move
   );
   // Real queen trade Qxd5 Qxd5:
-  const qTrade2 = '4k3/8/8/3q4/8/8/8/3Q2K1 w - - 0 1';
-  const cQ2 = new Chess(qTrade2);
   // Make Black play Qxd5 first: put white pawn on d5, black queen on d8, white queen on d1
   const cQ3 = new Chess('3qk3/8/8/3P4/8/8/8/3Q2K1 b - - 0 1');
   cQ3.move({ from: 'd8', to: 'd5' }); // Qxd5

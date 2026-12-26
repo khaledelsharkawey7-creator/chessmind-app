@@ -6,10 +6,7 @@ import {
   normalizeFenToPositionKey,
   ResolvedOpeningKnowledge,
 } from './openingKnowledge';
-import {
-  getLichessOpeningsTrie,
-  lookupOfflineEcoOpening,
-} from './lichessOpeningsDb';
+import { lookupOfflineEcoOpening } from './lichessOpeningsDb';
 import { interpretLichessOpeningEntry } from './dynamicOpeningInterpreter';
 
 // =========================================================================

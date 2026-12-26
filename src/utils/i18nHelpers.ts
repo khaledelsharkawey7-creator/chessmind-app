@@ -57,13 +57,6 @@ export function formatMovesCount(count: number, language: AppLanguage): string {
   return pluralEn(count, 'move', 'moves');
 }
 
-export function formatPliesCount(count: number, language: AppLanguage): string {
-  if (language === 'ar') {
-    return pluralAr(count, 'نصف نقلة', 'أنصاف نقلات');
-  }
-  return pluralEn(count, 'ply', 'plies');
-}
-
 export function formatPuzzlesCount(count: number, language: AppLanguage): string {
   if (language === 'ar') {
     return pluralAr(count, 'تمرين', 'تمارين');
@@ -85,13 +78,6 @@ export function formatDaysCount(count: number, language: AppLanguage): string {
     return pluralAr(count, 'يوم', 'أيام');
   }
   return pluralEn(count, 'day', 'days');
-}
-
-export function formatWorkersCount(count: number, language: AppLanguage): string {
-  if (language === 'ar') {
-    return pluralAr(count, 'عامل', 'عمال');
-  }
-  return pluralEn(count, 'worker', 'workers');
 }
 
 export function formatMistakesCount(count: number, language: AppLanguage): string {
@@ -179,6 +165,8 @@ const RTL_BIDI_TOKEN_RE = new RegExp(
     '\\b[A-E]\\d{2}[–-][A-E]\\d{2}\\b',
     // Ratios (e.g. 4/5)
     '\\d+\\/\\d+',
+    // Square pairs used in opening shape descriptions (e.g. e4/d5, c4+d5)
+    '(?<![A-Za-z0-9_-])[a-h][1-8][/+][a-h][1-8](?![A-Za-z0-9_-])',
     // Castling (O-O, O-O-O, 0-0, 0-0-0) with optional check/mate/annotations (before hyphenated usernames)
     `(?<![A-Za-z0-9_-])${RTL_CASTLING_SRC}(?![A-Za-z0-9_-])${RTL_MOVE_SUFFIX_SRC}`,
     // Compound usernames / hyphenated identifiers (e.g. Opp_1, papaco_fiji, user-123)
@@ -193,9 +181,10 @@ const RTL_BIDI_TOKEN_RE = new RegExp(
 
 /**
  * Wraps chess move notations (e.g. `8.Qd2`, `18.Ne7+`, `18...Ne7+`, `e8=Q+`, `O-O-O#`, `0-0+`),
- * signed numbers (`+8%`, `+2.5`), centipawn values (`180 cp`), ECO ranges (`A40-A45`),
- * ratios (`4/5`), and compound usernames (`Opp_1`) with Unicode Left-to-Right Isolate markers
- * (`\u2066...\u2069`) when rendering Arabic (RTL) copy so embedded LTR tokens never visually flip.
+ * square pairs (`e4/d5`, `c4+d5`), signed numbers (`+8%`, `+2.5`), centipawn values (`180 cp`),
+ * ECO ranges (`A40-A45`), ratios (`4/5`), and compound usernames (`Opp_1`) with Unicode
+ * Left-to-Right Isolate markers (`\u2066...\u2069`) when rendering Arabic (RTL) copy so
+ * embedded LTR tokens never visually flip.
  */
 export function isolateRtlLtrTokens(text: string, isAr: boolean): string {
   if (!isAr || !text) return text;

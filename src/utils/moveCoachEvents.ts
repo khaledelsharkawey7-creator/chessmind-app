@@ -447,7 +447,7 @@ function isPathClearBetween(chess: Chess, sq1: Square, sq2: Square): boolean {
  * or a Rook seizing an open/semi-open file or 7th/2nd rank.
  */
 export function detectBatteryOrFileSeizure(
-  chessBefore: Chess,
+  _chessBefore: Chess,
   chessAfter: Chess,
   fromSq: Square,
   toSq: Square,

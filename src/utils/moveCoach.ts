@@ -870,7 +870,6 @@ export function detectVerifiedPin(
   const start = squareToCoords(pinnerSquare);
   if (!start) return { isPin: false, isAbsolute: false };
 
-  const enemyColor = oppositeColor(moverColor);
   const pinnerVal = PIECE_VALUES[pinner.type];
 
   // Safety check: do not praise a pin if the pinning piece can be captured immediately by a cheaper piece

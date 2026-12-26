@@ -10,7 +10,6 @@ import {
   ChevronDown,
   ChevronUp,
   Clock,
-  Compass,
   Cpu,
   Download,
   FileUp,
@@ -20,8 +19,6 @@ import {
   Layers,
   Menu,
   Moon,
-  Pause,
-  Play,
   RefreshCw,
   Search,
   ShieldAlert,
@@ -36,9 +33,7 @@ import {
 import {
   AnalyzedGame,
   AppLanguage,
-  FetchFilterOptions,
   GamePhase,
-  GameSpeed,
   GlobalPlatformScope,
   RatedFilterMode,
   TacticalSubTheme,
@@ -2264,7 +2259,6 @@ export default function App() {
    * - Immediately updates all tabs, statistics, charts, puzzles, and training recommendations!
    */
   const filteredGames = useMemo(() => {
-    const now = Date.now();
     return games
       .filter((g) => {
         const gPlatform = g.platform || 'lichess';

@@ -485,7 +485,6 @@ test('Split Time-Analysis Bars exclude book, single-legal-move, and obvious equa
   assert.equal(isEasyOrForcedMoveExcludedFromTimeBars(moves[8], moves[7]), false); // Genuine capture on c4 after 4...c5
 
   // Verify single-legal-move FEN exclusion even if classification was 'Best'
-  const loneKingEscapeFen = '7k/5Q2/6K1/8/8/8/8/8 b - - 0 1'; // Wait: stalemate check vs 1 legal move:
   const singleLegalMoveFen = '7k/8/6K1/5Q2/8/8/8/8 b - - 0 1'; // Black King on h8, White K on g6, Q on f5 -> only Kg8 legal!
   const forcedOnlyMove = makeAnalyzedMove({
     ply: 20,

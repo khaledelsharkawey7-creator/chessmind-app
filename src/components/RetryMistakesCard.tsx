@@ -17,6 +17,7 @@ import {
   RetryFeedbackStatus,
   RetryMistakeItem,
 } from '../utils/retryMistakes';
+import { isolateRtlLtrTokens } from '../utils/i18nHelpers';
 
 interface RetryMistakesCardProps {
   language: AppLanguage;
@@ -31,11 +32,6 @@ interface RetryMistakesCardProps {
   onShowAnswer: () => void;
   onNextMistake: () => void;
   onExit: () => void;
-}
-
-function isolateSan(san: string, isAr: boolean): string {
-  if (!isAr || !san) return san;
-  return `\u2066${san}\u2069`;
 }
 
 export const RetryMistakesCard: React.FC<RetryMistakesCardProps> = ({
@@ -167,7 +163,7 @@ export const RetryMistakesCard: React.FC<RetryMistakesCardProps> = ({
           data-testid="retry-prompt-text"
           className="text-xs sm:text-[13px] leading-relaxed text-[var(--cm-text)] break-words"
         >
-          {dict.promptText(isolateSan(item.actualSan, isAr))}
+          {dict.promptText(isolateRtlLtrTokens(item.actualSan, isAr))}
         </p>
 
         {/* Hint Strip */}
@@ -179,7 +175,7 @@ export const RetryMistakesCard: React.FC<RetryMistakesCardProps> = ({
             <Lightbulb className="w-3.5 h-3.5 shrink-0" />
             <span>
               {fromSquare.length === 2
-                ? dict.hintNotice(isolateSan(fromSquare, isAr))
+                ? dict.hintNotice(isolateRtlLtrTokens(fromSquare, isAr))
                 : dict.calculatingBestMove}
             </span>
           </div>
@@ -204,7 +200,7 @@ export const RetryMistakesCard: React.FC<RetryMistakesCardProps> = ({
             className="rounded-md border border-[var(--sem-good-border)]/40 border-s-[3px] border-s-[var(--sem-good-border)] bg-[var(--sem-good-bg)] px-2.5 py-2 text-xs font-semibold text-[var(--sem-good-text)] flex items-start gap-2"
           >
             <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
-            <span>{dict.feedbackBest(isolateSan(item.bestMoveSan, isAr))}</span>
+            <span>{dict.feedbackBest(isolateRtlLtrTokens(item.bestMoveSan, isAr))}</span>
           </div>
         )}
 
@@ -216,7 +212,7 @@ export const RetryMistakesCard: React.FC<RetryMistakesCardProps> = ({
           >
             <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
             <span>
-              {dict.feedbackGoodAlternative(isolateSan(item.bestMoveSan, isAr))}
+              {dict.feedbackGoodAlternative(isolateRtlLtrTokens(item.bestMoveSan, isAr))}
             </span>
           </div>
         )}
@@ -228,7 +224,7 @@ export const RetryMistakesCard: React.FC<RetryMistakesCardProps> = ({
             className="rounded-md border border-[var(--accent-border)] border-s-[3px] border-s-[var(--accent)] bg-[var(--accent-soft)] px-2.5 py-2 text-xs font-semibold text-[var(--accent)] flex items-start gap-2"
           >
             <Eye className="w-4 h-4 shrink-0 mt-0.5" />
-            <span>{dict.feedbackRevealed(isolateSan(item.bestMoveSan, isAr))}</span>
+            <span>{dict.feedbackRevealed(isolateRtlLtrTokens(item.bestMoveSan, isAr))}</span>
           </div>
         )}
 
