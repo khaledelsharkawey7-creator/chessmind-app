@@ -1087,6 +1087,14 @@ export const GameAnalysisView: React.FC<GameAnalysisViewProps> = ({
       } else if (e.key === 'End') {
         e.preventDefault();
         navigateToGamePly(game.moves.length);
+      } else if (
+        (e.key === 'f' || e.key === 'F') &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey
+      ) {
+        e.preventDefault();
+        setBoardOrientation((o) => (o === 'white' ? 'black' : 'white'));
       }
     };
     window.addEventListener('keydown', handleKeyDown);

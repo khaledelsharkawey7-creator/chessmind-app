@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
@@ -28,6 +28,7 @@ import {
   syncCoachMemoryStore,
 } from '../utils/coachInsightsEngine';
 import { formatGamesCount, isolateRtlLtrTokens } from '../utils/i18nHelpers';
+import { resolveCoachSwipeAction } from '../utils/phase2Commands';
 import {
   CoachCardMode,
   CoachHideButton,
@@ -69,6 +70,7 @@ export const DailyReadinessCard: React.FC<DailyReadinessCardProps> = ({
   const [activeMode, setActiveMode] = useState<CoachCardMode>('improvements');
   const [activeIndex, setActiveIndex] = useState<number>(0);
   const [activeStrengthIndex, setActiveStrengthIndex] = useState<number>(0);
+  const touchStartRef = useRef<{ x: number; y: number } | null>(null);
 
   const fullHistoryGames = allGames ?? games;
 
@@ -353,21 +355,43 @@ export const DailyReadinessCard: React.FC<DailyReadinessCardProps> = ({
     />
   );
 
+  const handleTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
+    const touch = e.touches[0];
+    if (!touch) return;
+    touchStartRef.current = { x: touch.clientX, y: touch.clientY };
+  };
+
+  const handleTouchEnd = (e: React.TouchEvent<HTMLDivElement>) => {
+    const start = touchStartRef.current;
+    touchStartRef.current = null;
+    const touch = e.changedTouches[0];
+    if (!start || !touch) return;
+    const action = resolveCoachSwipeAction(
+      touch.clientX - start.x,
+      touch.clientY - start.y,
+      isAr
+    );
+    if (action === 'next') handleNext();
+    else if (action === 'prev') handlePrev();
+  };
+
   if (activeMode === 'strengths') {
     return (
-      <CoachStrengthPanel
-        language={language}
-        modeToggle={modeToggle}
-        strengths={strengths}
-        activeStrength={activeStrength}
-        safeStrengthIndex={safeStrengthIndex}
-        hasSpotlightHandler={Boolean(onOpenGameAtPly)}
-        onPrev={handlePrev}
-        onNext={handleNext}
-        onHide={handleHide}
-        onAction={handleActionClick}
-        onSpotlightJump={handleSpotlightJump}
-      />
+      <div onTouchStart={handleTouchStart} onTouchEnd={handleTouchEnd}>
+        <CoachStrengthPanel
+          language={language}
+          modeToggle={modeToggle}
+          strengths={strengths}
+          activeStrength={activeStrength}
+          safeStrengthIndex={safeStrengthIndex}
+          hasSpotlightHandler={Boolean(onOpenGameAtPly)}
+          onPrev={handlePrev}
+          onNext={handleNext}
+          onHide={handleHide}
+          onAction={handleActionClick}
+          onSpotlightJump={handleSpotlightJump}
+        />
+      </div>
     );
   }
 
@@ -479,22 +503,24 @@ export const DailyReadinessCard: React.FC<DailyReadinessCardProps> = ({
   }
 
   return (
-    <CoachImprovementPanel
-      language={language}
-      modeToggle={modeToggle}
-      activeInsight={activeInsight}
-      visibleCount={visibleCandidates.length}
-      safeIndex={safeIndex}
-      snoozedCount={snoozedCandidates.length}
-      hasSpotlightHandler={Boolean(onOpenGameAtPly)}
-      onPrev={handlePrev}
-      onNext={handleNext}
-      onHide={handleHide}
-      onSnooze={handleSnooze}
-      onDismissMemoryPraise={handleDismissMemoryPraise}
-      onRestoreSnoozed={handleRestoreSnoozed}
-      onAction={handleActionClick}
-      onSpotlightJump={handleSpotlightJump}
-    />
+    <div onTouchStart={handleTouchStart} onTouchEnd={handleTouchEnd}>
+      <CoachImprovementPanel
+        language={language}
+        modeToggle={modeToggle}
+        activeInsight={activeInsight}
+        visibleCount={visibleCandidates.length}
+        safeIndex={safeIndex}
+        snoozedCount={snoozedCandidates.length}
+        hasSpotlightHandler={Boolean(onOpenGameAtPly)}
+        onPrev={handlePrev}
+        onNext={handleNext}
+        onHide={handleHide}
+        onSnooze={handleSnooze}
+        onDismissMemoryPraise={handleDismissMemoryPraise}
+        onRestoreSnoozed={handleRestoreSnoozed}
+        onAction={handleActionClick}
+        onSpotlightJump={handleSpotlightJump}
+      />
+    </div>
   );
 };

@@ -25,6 +25,7 @@ import {
   GitBranch,
   Globe,
   GraduationCap,
+  Keyboard,
   Layers,
   Menu,
   Moon,
@@ -176,6 +177,11 @@ import { ChessMindLogo } from './components/ChessMindLogo';
 import { DailyReadinessCard } from './components/DailyReadinessCard';
 import { AppUpdateModal } from './components/AppUpdateModal';
 import { MoveClassificationsSummaryCard } from './components/MoveClassificationsSummaryCard';
+import { CommandPaletteModal } from './components/CommandPaletteModal';
+import { ShortcutsHelpModal } from './components/ShortcutsHelpModal';
+import { OverviewPulseStrip } from './components/OverviewPulseStrip';
+import { isEditableEventTarget, QuickCommandPayload } from './utils/phase2Commands';
+import { countActivePendingPuzzles } from './utils/puzzleTrainerState';
 import { formatScopeFilterSummary, OpeningColorFilter } from './utils/phase2Helpers';
 import { CoachInsightAction } from './utils/coachInsightsEngine';
 import { playBatchCompleteChime } from './utils/chessSound';
@@ -387,6 +393,8 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<MainTab>('overview');
   const [visualTab, setVisualTab] = useState<MainTab>('overview');
   const [isNavDrawerOpen, setIsNavDrawerOpen] = useState<boolean>(false);
+  const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState<boolean>(false);
+  const [isShortcutsOpen, setIsShortcutsOpen] = useState<boolean>(false);
   const [isScopeBarExpanded, setIsScopeBarExpanded] = useState<boolean>(false);
   const [isStartupHydrated, setIsStartupHydrated] = useState<boolean>(false);
   const [openingsBackDepth, setOpeningsBackDepth] = useState<number>(0);
@@ -2352,6 +2360,10 @@ export default function App() {
     () => buildPersonalTrainingPlan(filteredGames, scopedPuzzles, language),
     [filteredGames, scopedPuzzles, language]
   );
+  const pendingPuzzlesCount = useMemo(
+    () => countActivePendingPuzzles(scopedPuzzles),
+    [scopedPuzzles]
+  );
 
   const regretMoments = useMemo(
     () => extractRegretMoments(filteredGames),
@@ -2752,6 +2764,123 @@ export default function App() {
     return () => window.removeEventListener('popstate', onPopState);
   }, [executeBackStep]);
 
+  const handleQuickCommand = useCallback(
+    (payload: QuickCommandPayload) => {
+      switch (payload.kind) {
+        case 'tab':
+          navigateToTab(payload.tab);
+          break;
+        case 'open_fetch':
+          setSelectedGameForAnalysis(null);
+          setIsFetchPanelOpen(true);
+          break;
+        case 'open_shortcuts':
+          setIsShortcutsOpen(true);
+          break;
+        case 'toggle_language':
+          toggleLanguage();
+          break;
+        case 'toggle_theme':
+          toggleDarkMode();
+          break;
+        case 'filter_preset':
+          if (payload.reset) {
+            setGlobalPlatformScope('all');
+            setGlobalTimeClasses(ALL_TIME_CLASSES);
+            setGlobalRatedFilter('all');
+          } else {
+            if (payload.platform) setGlobalPlatformScope(payload.platform);
+            if (payload.timeClasses) setGlobalTimeClasses(payload.timeClasses);
+            if (payload.rated) setGlobalRatedFilter(payload.rated);
+          }
+          break;
+        case 'open_opening':
+          setOpeningsFilterRequest({
+            query: payload.familyName,
+            exactFamilyName: payload.familyName,
+            color: 'all',
+            nonce: Date.now(),
+          });
+          navigateToTab('openings');
+          break;
+        case 'open_opponent':
+          setGamesDrawer({
+            title:
+              languageRef.current === 'ar'
+                ? `مباريات ضد ${payload.opponentName}`
+                : `Games vs ${payload.opponentName}`,
+            gameIds: payload.gameIds,
+          });
+          break;
+        case 'open_phase_tactics':
+          setWarmupMode(false);
+          setCustomTrainingSession(null);
+          setPuzzleFilterTheme('all');
+          setPuzzleFilterPhase(payload.phase);
+          navigateToTab('tactics');
+          break;
+      }
+    },
+    [navigateToTab]
+  );
+
+  useEffect(() => {
+    const TAB_KEYS: MainTab[] = [
+      'overview',
+      'openings_trainer',
+      'openings',
+      'opening_tree',
+      'mistakes',
+      'tactics',
+      'time_tilt',
+      'explorer',
+    ];
+    const onGlobalKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setIsShortcutsOpen(false);
+        setIsCommandPaletteOpen((prev) => !prev);
+        return;
+      }
+      if (isEditableEventTarget(e.target)) return;
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+
+      if (e.key === '?' || (e.shiftKey && e.key === '/')) {
+        e.preventDefault();
+        setIsCommandPaletteOpen(false);
+        setIsShortcutsOpen((prev) => !prev);
+        return;
+      }
+
+      // 1-8 quick tab switch (only when outside game analysis and modals)
+      if (
+        !selectedGameForAnalysis &&
+        !isCommandPaletteOpen &&
+        !isShortcutsOpen &&
+        !isNavDrawerOpen &&
+        !gamesDrawer &&
+        e.key >= '1' &&
+        e.key <= '8'
+      ) {
+        const idx = Number(e.key) - 1;
+        const targetTab = TAB_KEYS[idx];
+        if (targetTab) {
+          e.preventDefault();
+          navigateToTab(targetTab);
+        }
+      }
+    };
+    window.addEventListener('keydown', onGlobalKey);
+    return () => window.removeEventListener('keydown', onGlobalKey);
+  }, [
+    selectedGameForAnalysis,
+    isCommandPaletteOpen,
+    isShortcutsOpen,
+    isNavDrawerOpen,
+    gamesDrawer,
+    navigateToTab,
+  ]);
+
   const currentMobileHeaderLabel = selectedGameForAnalysis
     ? isAr
       ? 'تحليل المباراة'
@@ -2830,13 +2959,38 @@ export default function App() {
             ))}
           </nav>
 
-          {/* Compact Read-Only Current View Label on Mobile (all controls live in the menu drawer) */}
-          <span
-            data-testid="mobile-header-view-label"
-            className="lg:hidden text-xs font-semibold text-[var(--cm-text-muted)] truncate max-w-[44vw] text-end"
-          >
-            {currentMobileHeaderLabel}
-          </span>
+          {/* Compact Quick Commands (Ctrl+K), Shortcuts (?), and Mobile View Label */}
+          <div className="flex items-center gap-1.5 shrink-0">
+            <span
+              data-testid="mobile-header-view-label"
+              className="lg:hidden text-xs font-semibold text-[var(--cm-text-muted)] truncate max-w-[30vw] text-end"
+            >
+              {currentMobileHeaderLabel}
+            </span>
+            <button
+              type="button"
+              data-testid="command-palette-open-btn"
+              onClick={() => setIsCommandPaletteOpen(true)}
+              aria-label={isAr ? 'شريط الأوامر السريع (Ctrl+K)' : 'Quick Commands (Ctrl+K)'}
+              title={isAr ? 'شريط الأوامر السريع (Ctrl+K)' : 'Quick Commands (Ctrl+K)'}
+              className="inline-flex items-center gap-1.5 px-2 py-1.5 rounded-lg border border-[var(--cm-border-strong)] bg-[var(--cm-surface)] hover:bg-[var(--cm-surface-hover)] text-[var(--cm-text-muted)] hover:text-[var(--cm-text)] text-xs font-semibold cm-press shrink-0"
+            >
+              <Search className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              <span className="hidden xl:inline text-[11px] font-mono" dir="ltr">
+                Ctrl+K
+              </span>
+            </button>
+            <button
+              type="button"
+              data-testid="shortcuts-help-open-btn"
+              onClick={() => setIsShortcutsOpen(true)}
+              aria-label={isAr ? 'اختصارات لوحة المفاتيح (?)' : 'Keyboard Shortcuts (?)'}
+              title={isAr ? 'اختصارات لوحة المفاتيح (?)' : 'Keyboard Shortcuts (?)'}
+              className="hidden sm:inline-flex items-center justify-center p-1.5 rounded-lg border border-[var(--cm-border-strong)] bg-[var(--cm-surface)] hover:bg-[var(--cm-surface-hover)] text-[var(--cm-text-muted)] hover:text-[var(--cm-text)] cm-press shrink-0"
+            >
+              <Keyboard className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+            </button>
+          </div>
         </div>
       </header>
 
@@ -3619,6 +3773,121 @@ export default function App() {
                 </span>
               </button>
 
+              {/* One-Click Quick Filter Presets (synced directly with scope state) */}
+              <div
+                data-testid="scope-quick-presets"
+                className="px-2.5 sm:px-3.5 pb-2 pt-0.5 flex items-center gap-1.5 overflow-x-auto no-scrollbar text-[11px]"
+              >
+                {(
+                  [
+                    {
+                      id: 'all',
+                      labelAr: 'الكل',
+                      labelEn: 'All',
+                      active:
+                        globalPlatformScope === 'all' &&
+                        isAllTimeClassesSelected &&
+                        globalRatedFilter === 'all',
+                      onClick: () => {
+                        setGlobalPlatformScope('all');
+                        setGlobalTimeClasses(ALL_TIME_CLASSES);
+                        setGlobalRatedFilter('all');
+                      },
+                    },
+                    {
+                      id: 'rated',
+                      labelAr: 'المصنفة',
+                      labelEn: 'Rated',
+                      active: globalRatedFilter === 'rated',
+                      onClick: () =>
+                        setGlobalRatedFilter((prev) =>
+                          prev === 'rated' ? 'all' : 'rated'
+                        ),
+                    },
+                    {
+                      id: 'blitz',
+                      labelAr: 'Blitz',
+                      labelEn: 'Blitz',
+                      active:
+                        !isAllTimeClassesSelected &&
+                        globalTimeClasses.length === 1 &&
+                        globalTimeClasses[0] === 'blitz',
+                      onClick: () =>
+                        setGlobalTimeClasses((prev) =>
+                          prev.length === 1 && prev[0] === 'blitz'
+                            ? ALL_TIME_CLASSES
+                            : ['blitz']
+                        ),
+                    },
+                    {
+                      id: 'rapid',
+                      labelAr: 'Rapid',
+                      labelEn: 'Rapid',
+                      active:
+                        !isAllTimeClassesSelected &&
+                        globalTimeClasses.length === 1 &&
+                        globalTimeClasses[0] === 'rapid',
+                      onClick: () =>
+                        setGlobalTimeClasses((prev) =>
+                          prev.length === 1 && prev[0] === 'rapid'
+                            ? ALL_TIME_CLASSES
+                            : ['rapid']
+                        ),
+                    },
+                    {
+                      id: 'bullet',
+                      labelAr: 'Bullet',
+                      labelEn: 'Bullet',
+                      active:
+                        !isAllTimeClassesSelected &&
+                        globalTimeClasses.length === 1 &&
+                        globalTimeClasses[0] === 'bullet',
+                      onClick: () =>
+                        setGlobalTimeClasses((prev) =>
+                          prev.length === 1 && prev[0] === 'bullet'
+                            ? ALL_TIME_CLASSES
+                            : ['bullet']
+                        ),
+                    },
+                    {
+                      id: 'lichess',
+                      labelAr: 'Lichess',
+                      labelEn: 'Lichess',
+                      active: globalPlatformScope === 'lichess',
+                      onClick: () =>
+                        setGlobalPlatformScope((prev) =>
+                          prev === 'lichess' ? 'all' : 'lichess'
+                        ),
+                    },
+                    {
+                      id: 'chess.com',
+                      labelAr: 'Chess.com',
+                      labelEn: 'Chess.com',
+                      active: globalPlatformScope === 'chess.com',
+                      onClick: () =>
+                        setGlobalPlatformScope((prev) =>
+                          prev === 'chess.com' ? 'all' : 'chess.com'
+                        ),
+                    },
+                  ]
+                ).map((preset) => (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    data-testid={`quick-preset-${preset.id}`}
+                    aria-pressed={preset.active}
+                    onClick={preset.onClick}
+                    className={`px-2 py-0.5 rounded-full border font-bold whitespace-nowrap transition-colors cm-press shrink-0 ${
+                      preset.active
+                        ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                        : 'border-[var(--cm-border)] bg-[var(--cm-surface-alt)]/60 text-[var(--cm-text-muted)] hover:text-[var(--cm-text)]'
+                    }`}
+                  >
+                    {isAr ? preset.labelAr : preset.labelEn}
+                  </button>
+                ))}
+              </div>
+
               {/* Expanded Platform, Time Control & Game Type (Rated) Options */}
               {isScopeBarExpanded && (
                 <div
@@ -3759,6 +4028,15 @@ export default function App() {
           {/* ===================================================================== */}
           {activeTab === 'overview' && (
             <div className="space-y-5">
+              {/* Compact Accuracy Sparkline Pulse Strip */}
+              <OverviewPulseStrip
+                games={filteredGames}
+                pendingPuzzlesCount={pendingPuzzlesCount}
+                language={language}
+                onOpenPuzzles={() => navigateToTab('tactics')}
+                onOpenFetch={() => setIsFetchPanelOpen(true)}
+              />
+
               {/* Pattern-Detection Coach Insight Card (Rated Games Only, Silent by Default) */}
               <DailyReadinessCard
                 games={filteredGames}
@@ -4755,6 +5033,20 @@ export default function App() {
           </div>
         </div>
       )}
+
+      <CommandPaletteModal
+        isOpen={isCommandPaletteOpen}
+        games={games}
+        language={language}
+        onClose={() => setIsCommandPaletteOpen(false)}
+        onExecute={handleQuickCommand}
+      />
+
+      <ShortcutsHelpModal
+        isOpen={isShortcutsOpen}
+        language={language}
+        onClose={() => setIsShortcutsOpen(false)}
+      />
 
       <AppUpdateModal
         update={availableUpdate}
