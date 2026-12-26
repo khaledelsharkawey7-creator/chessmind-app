@@ -161,14 +161,41 @@ export function localizeFallbackOpeningName(name: string | undefined, language: 
   return raw;
 }
 
-const RTL_BIDI_TOKEN_RE =
-  /(?:\d+\.{1,3}\s*(?:O-O-O|O-O|[KQRBN]?[a-h]?[1-8]?x?[a-h][1-8](?:=[QRBN])?[+#!?]*)|[+-]\d+(?:\.\d+)?(?:%|(?:\s*cp))?|\d+(?:\.\d+)?\s*cp\b|\d+\/\d+|\b(?:O-O-O|O-O)[+#!?]*|\b[A-Za-z0-9]+(?:[_-][A-Za-z0-9]+)+\b|\b\d+[A-Za-z][A-Za-z0-9_-]*\b|\b[KQRBN]?[a-h]?[1-8]?x?[a-h][1-8](?:=[QRBN])?[+#!?]+)/g;
+const RTL_MOVE_SUFFIX_SRC = '(?:[+#])?(?:!!|\\?!|!\\?|\\?\\?|!|\\?)?';
+const RTL_CASTLING_SRC = '(?:O-O-O|O-O|0-0-0|0-0)';
+const RTL_SAN_CORE_SRC =
+  '(?:[KQRBN][a-h]?[1-8]?x?[a-h][1-8]|[a-h]x[a-h][1-8]|[a-h][1-8])(?:=[QRBN])?';
+const RTL_MOVE_BODY_SRC = `(?:${RTL_CASTLING_SRC}|${RTL_SAN_CORE_SRC})(?![A-Za-z0-9_-])${RTL_MOVE_SUFFIX_SRC}`;
+
+const RTL_BIDI_TOKEN_RE = new RegExp(
+  [
+    // Move-numbered SAN moves (e.g. 8.Qd2, 18.Ne7+, 18...Ne7+, 18... O-O-O#)
+    `(?<![A-Za-z0-9_-])\\d+\\.{1,3}\\s*${RTL_MOVE_BODY_SRC}`,
+    // Signed deltas, percentages, and centipawn values (e.g. +12.5%, +2.5, -120 cp)
+    '[+-]\\d+(?:\\.\\d+)?(?:%|(?:\\s*cp\\b))?',
+    // Unsigned centipawn values (e.g. 180 cp)
+    '\\d+(?:\\.\\d+)?\\s*cp\\b',
+    // ECO ranges (e.g. A40-A45, A40–A45)
+    '\\b[A-E]\\d{2}[–-][A-E]\\d{2}\\b',
+    // Ratios (e.g. 4/5)
+    '\\d+\\/\\d+',
+    // Castling (O-O, O-O-O, 0-0, 0-0-0) with optional check/mate/annotations (before hyphenated usernames)
+    `(?<![A-Za-z0-9_-])${RTL_CASTLING_SRC}(?![A-Za-z0-9_-])${RTL_MOVE_SUFFIX_SRC}`,
+    // Compound usernames / hyphenated identifiers (e.g. Opp_1, papaco_fiji, user-123)
+    '\\b[A-Za-z0-9]+(?:[_-][A-Za-z0-9]+)+\\b',
+    // Digit-leading alphanumeric tokens/units (e.g. 22s, 3d)
+    '\\b\\d+[A-Za-z][A-Za-z0-9_-]*\\b',
+    // Standalone SAN moves incl. promotions, check/mate, and annotations (e.g. Ne7+, Qh5#, e8=Q, exd8=N+)
+    `(?<![A-Za-z0-9_-])${RTL_SAN_CORE_SRC}(?![A-Za-z0-9_-])${RTL_MOVE_SUFFIX_SRC}`,
+  ].join('|'),
+  'g'
+);
 
 /**
- * Wraps chess move notations (e.g. `8.Qd2`, `12...Nf6+`), signed numbers (`+8%`, `+2.5`),
- * centipawn values (`180 cp`), ratios (`4/5`), castling (`O-O`), and compound usernames
- * (`Opp_1`) with Unicode Left-to-Right Isolate markers (`\u2066...\u2069`) when rendering
- * Arabic (RTL) copy so embedded LTR tokens never visually flip.
+ * Wraps chess move notations (e.g. `8.Qd2`, `18.Ne7+`, `18...Ne7+`, `e8=Q+`, `O-O-O#`, `0-0+`),
+ * signed numbers (`+8%`, `+2.5`), centipawn values (`180 cp`), ECO ranges (`A40-A45`),
+ * ratios (`4/5`), and compound usernames (`Opp_1`) with Unicode Left-to-Right Isolate markers
+ * (`\u2066...\u2069`) when rendering Arabic (RTL) copy so embedded LTR tokens never visually flip.
  */
 export function isolateRtlLtrTokens(text: string, isAr: boolean): string {
   if (!isAr || !text) return text;

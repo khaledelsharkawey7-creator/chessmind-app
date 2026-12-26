@@ -2503,6 +2503,31 @@ test('isolateRtlLtrTokens isolates chess moves, units, signs, ratios, and userna
   assert.equal(isolateRtlLtrTokens(sampleAr, false), sampleAr);
 });
 
+test('isolateRtlLtrTokens keeps trailing check, checkmate, promotion, castling, and annotations inside LTR isolates', () => {
+  const cases: ReadonlyArray<[string, string]> = [
+    ['لعبت Ne7+ ضد الخصم', 'لعبت \u2066Ne7+\u2069 ضد الخصم'],
+    ['مات فوري Qh5#!', 'مات فوري \u2066Qh5#!\u2069'],
+    ['مات حاسم Qh5# في النهاية', 'مات حاسم \u2066Qh5#\u2069 في النهاية'],
+    ['ترقية e8=Q ثم e8=Q+ ثم e8=Q# ثم exd8=N+', 'ترقية \u2066e8=Q\u2069 ثم \u2066e8=Q+\u2069 ثم \u2066e8=Q#\u2069 ثم \u2066exd8=N+\u2069'],
+    ['تبييت O-O+ ثم O-O-O# ثم 0-0+ و 0-0-0# و 0-0', 'تبييت \u2066O-O+\u2069 ثم \u2066O-O-O#\u2069 ثم \u20660-0+\u2069 و \u20660-0-0#\u2069 و \u20660-0\u2069'],
+    ['النقلة 18.Ne7+ أو 18...Ne7+ أو 18... O-O-O#', 'النقلة \u206618.Ne7+\u2069 أو \u206618...Ne7+\u2069 أو \u206618... O-O-O#\u2069'],
+    ['إشارات Ne7+! و Qh5#? و Nxd5!? و Be3?! و Qa4!! و h5??', 'إشارات \u2066Ne7+!\u2069 و \u2066Qh5#?\u2069 و \u2066Nxd5!?\u2069 و \u2066Be3?!\u2069 و \u2066Qa4!!\u2069 و \u2066h5??\u2069'],
+    ['مثال (Ne7+) بدلاً من Qd2 و 20.e8=Q#!!', 'مثال (\u2066Ne7+\u2069) بدلاً من \u2066Qd2\u2069 و \u206620.e8=Q#!!\u2069'],
+    ['نطاق A40-A45 و A40–A45 ضد papaco_fiji و a1_bob و 10-0-0', 'نطاق \u2066A40-A45\u2069 و \u2066A40–A45\u2069 ضد \u2066papaco_fiji\u2069 و \u2066a1_bob\u2069 و \u206610-0-0\u2069'],
+    ['تقييم +2.5 و -1.2 ونسبة +12.5% ومتوسط -120 cp و 22s', 'تقييم \u2066+2.5\u2069 و \u2066-1.2\u2069 ونسبة \u2066+12.5%\u2069 ومتوسط \u2066-120 cp\u2069 و \u206622s\u2069'],
+  ];
+
+  for (const [input, expected] of cases) {
+    assert.equal(isolateRtlLtrTokens(input, true), expected, `mismatch for: ${input}`);
+    assert.equal(isolateRtlLtrTokens(input, false), input);
+    // Ensure no check/mate/annotation symbol escapes immediately after an isolate closing marker
+    assert.ok(
+      !/\u2069[+#!?]/.test(isolateRtlLtrTokens(input, true)),
+      `trailing symbol escaped isolate in: ${input}`
+    );
+  }
+});
+
 
 
 

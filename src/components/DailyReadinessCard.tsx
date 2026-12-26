@@ -309,9 +309,10 @@ export const DailyReadinessCard: React.FC<DailyReadinessCardProps> = ({
         ? `${snoozedCandidates.length} مؤجّلة`
         : `${snoozedCandidates.length} snoozed`;
     } else if (activeInsight) {
-      const badge = isAr
-        ? activeInsight.categoryBadgeAr
-        : activeInsight.categoryBadgeEn;
+      const badge = isolateRtlLtrTokens(
+        isAr ? activeInsight.categoryBadgeAr : activeInsight.categoryBadgeEn,
+        isAr
+      );
       summaryText =
         visibleCandidates.length > 1
           ? `${badge} (${visibleCandidates.length})`
@@ -589,9 +590,12 @@ export const DailyReadinessCard: React.FC<DailyReadinessCardProps> = ({
                   )}
                 </h3>
                 <span className="inline-flex items-center px-2 py-0.5 rounded-full border border-[var(--sem-good-border)]/35 bg-[var(--cm-surface)]/85 text-[10px] font-bold text-[var(--sem-good-text)]">
-                  {isAr
-                    ? activeStrength.categoryBadgeAr
-                    : activeStrength.categoryBadgeEn}
+                  {isolateRtlLtrTokens(
+                    isAr
+                      ? activeStrength.categoryBadgeAr
+                      : activeStrength.categoryBadgeEn,
+                    isAr
+                  )}
                 </span>
               </div>
 
@@ -651,7 +655,10 @@ export const DailyReadinessCard: React.FC<DailyReadinessCardProps> = ({
                       className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-[var(--sem-good-border)]/25 bg-[var(--cm-surface)]/85 text-[11px] text-[var(--cm-text)] [font-variant-numeric:tabular-nums]"
                     >
                       <span className="text-[var(--cm-text-muted)]">
-                        {isAr ? stat.labelAr : stat.labelEn}:
+                        {isolateRtlLtrTokens(
+                          isAr ? stat.labelAr : stat.labelEn,
+                          isAr
+                        )}:
                       </span>
                       <strong
                         className="font-mono font-bold text-[var(--sem-good-text)]"
@@ -672,9 +679,12 @@ export const DailyReadinessCard: React.FC<DailyReadinessCardProps> = ({
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[var(--sem-good-border)]/45 bg-[var(--cm-surface)]/90 hover:bg-[var(--cm-surface)] text-[var(--sem-good-text)] text-xs font-bold shadow-2xs shrink-0 transition-colors cm-press"
                 >
                   <span>
-                    {isAr
-                      ? activeStrength.action.labelAr
-                      : activeStrength.action.labelEn}
+                    {isolateRtlLtrTokens(
+                      isAr
+                        ? activeStrength.action.labelAr
+                        : activeStrength.action.labelEn,
+                      isAr
+                    )}
                   </span>
                   {isAr ? (
                     <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
@@ -1080,9 +1090,12 @@ export const DailyReadinessCard: React.FC<DailyReadinessCardProps> = ({
             <span
               className={`inline-flex items-center px-2 py-0.5 rounded-full border text-[10px] font-bold ${badgeClass}`}
             >
-              {isAr
-                ? activeInsight.categoryBadgeAr
-                : activeInsight.categoryBadgeEn}
+              {isolateRtlLtrTokens(
+                isAr
+                  ? activeInsight.categoryBadgeAr
+                  : activeInsight.categoryBadgeEn,
+                isAr
+              )}
             </span>
           </div>
 
@@ -1197,7 +1210,10 @@ export const DailyReadinessCard: React.FC<DailyReadinessCardProps> = ({
                   className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-[var(--cm-border)] bg-[var(--cm-surface)]/80 text-[11px] text-[var(--cm-text)] [font-variant-numeric:tabular-nums]"
                 >
                   <span className="text-[var(--cm-text-muted)]">
-                    {isAr ? stat.labelAr : stat.labelEn}:
+                    {isolateRtlLtrTokens(
+                      isAr ? stat.labelAr : stat.labelEn,
+                      isAr
+                    )}:
                   </span>
                   <strong
                     className="font-mono font-bold"
@@ -1218,9 +1234,12 @@ export const DailyReadinessCard: React.FC<DailyReadinessCardProps> = ({
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--accent)] text-[var(--accent-text)] hover:opacity-90 text-xs font-bold shadow-2xs shrink-0 cm-press"
             >
               <span>
-                {isAr
-                  ? activeInsight.action.labelAr
-                  : activeInsight.action.labelEn}
+                {isolateRtlLtrTokens(
+                  isAr
+                    ? activeInsight.action.labelAr
+                    : activeInsight.action.labelEn,
+                  isAr
+                )}
               </span>
               {isAr ? (
                 <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
